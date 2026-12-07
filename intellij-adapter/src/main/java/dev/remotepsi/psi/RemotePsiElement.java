@@ -201,10 +201,24 @@ public class RemotePsiElement extends LightElement {
     /**
      * 明确的 API 边界：Light PSI 不提供 ASTNode。
      * 依赖 ASTNode 的 IntelliJ API 将无法作用于远程 PSI（风险已记录在案）。
+     *
+     * <p>注意：{@link #getRemoteNode()} 提供显式的影子 ASTNode 视图，供折叠等
+     * 明确知道边界的 EP 使用；本方法保持 null 以维持 Light PSI 契约与既有测试。
      */
     @Override
     public ASTNode getNode() {
         return null;
+    }
+
+    /**
+     * 显式影子 ASTNode 视图（Phase 9 第二阶段）——返回本节点对应的只读
+     * {@link RemoteAstNode}（零 IPC，节点级 PSI 映射，随 factory 换代作废）。
+     *
+     * <p>调用方必须遵守 docs/10 §6 的兼容矩阵：可走 FoldingDescriptor / TreeUtil
+     * 接口遍历；不可依赖 SharedImplUtil / TreeUtil.findFirstLeaf（静默 null）。
+     */
+    public ASTNode getRemoteNode() {
+        return factory.getAstNode(node);
     }
 
     @Override

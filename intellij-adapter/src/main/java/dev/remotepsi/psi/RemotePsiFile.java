@@ -147,7 +147,16 @@ public class RemotePsiFile extends RemotePsiElement implements PsiFile {
 
     @Override
     public FileASTNode getNode() {
-        return null; // Light PSI：无 AST
+        return null; // Light PSI 契约：平台通用入口仍为 null（保持既有测试与边界）
+    }
+
+    /**
+     * 显式文件根 FileASTNode 视图（Phase 9 第二阶段，折叠 EP 用）。
+     * 与 {@link #getNode()} 刻意分离：只有明确知道 external-ASTNode 边界的调用方
+     * 才走这里，避免平台通用路径踩 external 实现的静默 null（docs/10 §6.2）。
+     */
+    public FileASTNode getRemoteFileNode() {
+        return factory.getFileAstNode();
     }
 
     @Override

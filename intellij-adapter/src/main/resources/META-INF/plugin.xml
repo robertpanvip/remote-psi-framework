@@ -17,7 +17,9 @@
         <!-- 方案 A：用户可感知的 PSI 功能（纯 Snapshot 扫描 / 本地词法，零 RPC） -->
         <lang.syntaxHighlighterFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteSyntaxHighlighterFactory"/>
         <lang.psiStructureViewFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteStructureViewFactory"/>
-        <!-- 折叠 FoldingDescriptor 强制要求非 null ASTNode，Light PSI 无 ASTNode，明确不支持（见 docs/10） -->
+        <!-- 折叠：FoldingBuilderEx 直接吃 PsiElement（不碰 getNode()），
+             用影子 RemoteAstNode 构造 FoldingDescriptor（Phase 9 第二阶段，见 docs/10 §6） -->
+        <lang.foldingBuilder language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteFoldingBuilder"/>
         <lang.braceMatcher language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteBraceMatcher"/>
         <lang.findUsagesProvider language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteFindUsagesProvider"/>
         <fileIconProvider implementation="dev.remotepsi.psi.RemoteFileIconProvider"/>

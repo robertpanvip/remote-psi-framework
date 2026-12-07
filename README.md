@@ -20,7 +20,7 @@
 | [08-性能与验证数据.md](docs/08-性能与验证数据.md) | 真实跨进程测试与性能数据（含 §5.12 PSI 查询 Benchmark 与 NodeRecord 协议扩展决策） |
 | [11-SharedMemoryCore.md](docs/11-SharedMemoryCore.md) | Phase 10 共享内存 arena：多代 slot + 原子发布 + reader pin + Session 接入 + SPSC 命令环（Linux，17+15 项验证） |
 | [09-分阶段实施计划.md](docs/09-分阶段实施计划.md) | Phase 1-8 计划与当前进度（Phase 1-7 完成，Phase 8 部分完成） |
-| [10-PSI完整集成边界.md](docs/10-PSI完整集成边界.md) | 方案 A 完整 PSI 集成范围、已实现 EP、不支持清单（折叠/ASTNode/stub 等） |
+| [10-PSI完整集成边界.md](docs/10-PSI完整集成边界.md) | 方案 A 完整 PSI 集成范围、已实现 EP、ASTNode 契约矩阵与影子 ASTNode 折叠、不支持清单（stub/原生 AST 树等） |
 
 ### 代码
 
@@ -52,11 +52,13 @@ intellij-adapter/    Remote PSI 适配层（Phase 3-7 + R21 + 整改完成）
   src/main/resources/META-INF/plugin.xml  fileTypeFactory + lang.fileViewProviderFactory + gotoDeclarationHandler（R21）
   src/test/java/.../psi/  PsiAdaptersTest(21断言) + TestPsiManager + RemotePsiPlatformTest + DocumentWriteTest + VfsPluginTest + Phase8ConcurrencyTest
                           + RemotePsiSessionConsistencyTest(一致性 A–I) + RuntimeSpiTest(SPI 加载/乱序/崩溃/生命周期)
-                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (72 tests)
-  src/main/java/.../psi/ProbeAstNode.java  影子 ASTNode 原型（只读，树结构直读 ABI，修改一律拒绝）
+                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (78 tests)
+  src/main/java/.../psi/ProbeAstNode.java  影子 ASTNode 原型（契约核对用）
+  src/main/java/.../psi/RemoteAstNode.java  正式影子 ASTNode（节点级 PSI 映射 + 换代作废）
+  src/main/java/.../psi/RemoteFoldingBuilder.java  代码折叠 EP（FoldingBuilderEx + 影子 ASTNode）
   build_and_test.sh         Phase 3 真实 SDK 编译 + 21 断言一键脚本
   run_platform_test.sh      真实插件加载 + PlatformTestCase 一键脚本(OK 14 tests)
-  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 72 tests）
+  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 78 tests）
 integration/         跨进程集成测试（真实双进程）
   run_integration.sh         一键测试（Phase 1 + Phase 2）
   run_phase5.sh              Phase 5 生命周期一键测试（Go server + Java client，24 断言）
@@ -87,7 +89,7 @@ cd intellij-adapter && bash build_and_test.sh    # 21 passed, 0 failed
 
 # Phase 4/5/7/R21/Phase8 平台层：真实 IntelliJ Platform 插件加载 + 集成测试（非 mock）
 # 版本基线：IntelliJ IDEA 2026.2 (build 262) + JDK 25（plugin.xml since-build=262，仅支持 2026.2+）
-cd intellij-adapter && bash run_platform_test_262.sh  # OK (72 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Shm transport 换代/ABA/不可变性 3 项 + SPSC 命令环 updateDocument 1 项)
+cd intellij-adapter && bash run_platform_test_262.sh  # OK (78 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Phase 9 影子 ASTNode/折叠端到端 6 项 + Shm transport 换代/ABA/不可变性 3 项 + SPSC 命令环 updateDocument 1 项)
 # 历史：run_platform_test.sh 为 2023.3 (233) 版本，自基线切换后仅作参考（233 无法再安装 since-build=262 的插件）
 
 # Phase 5：Snapshot 版本与生命周期（Go lifecycleserver + Java client 两独立进程）
@@ -119,7 +121,7 @@ python3 integration/verify_shm_cmd.py            # 15/15 PASS（命令环 + R33 
 python3 integration/verify_stability.py          # 19 passed, 0 failed（需先构建 documentserver 二进制）
 ```
 
-预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (72 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`、稳定性 `19 passed, 0 failed`。
+预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (78 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`、稳定性 `19 passed, 0 failed`。
 
 ## ⚠️ 环境偏差（如实披露）
 
@@ -158,6 +160,6 @@ python3 integration/verify_stability.py          # 19 passed, 0 failed（需先�
 
 **Phase 8 剩余项**：真实 >2GB 文件端到端、Windows Named Pipe、Windows+Java21 真机回归（交付前置）、多项目隔离。Phase 8 Linux 可验证项（分段 mmap、多文件并发隔离）已完成。
 **tsgo 桥接剩余项**：tsgo LSP 仅在 Go 后端进程内部；IDEA 侧诊断/补全已接 Annotator/CompletionContributor，但真实 UI 编辑操作自动化未做；tsgo 官方 Go API 尚未稳定，本桥接只依赖外部 LSP 协议。
-**方案 A 剩余项**：折叠（`FoldingDescriptor` 强制非 null ASTNode，Light PSI 无 AST，明确不支持）、PsiViewer 原生树、本地 stub index、依赖 ASTNode 的任意 API、tsgo hover 语义文档——见 `docs/10` 不支持清单。
+**方案 A 剩余项**：PsiViewer 原生树、本地 stub index / `getLighterAST()`、依赖 ASTNode 且走 SharedImplUtil 静默 null 的任意 API、tsgo hover 语义文档——见 `docs/10` 不支持清单。**代码折叠已由 Phase 9 第二阶段实现**（`RemoteFoldingBuilder` + 影子 ASTNode，`getNode()` 仍为 null）。
 **诚实边界**：Go 侧当前为全量重解析 + 稳定 ID 复用，语法感知的增量重解析列为后续；纯共享内存无法计算语义（需 Go 符号表），本地缓存仅代表「预取后零网络」路径；R21 已打通 `PsiManager.findFile` 与声明导航；编辑闭环只保证 Document 可用/文本一致/变更可观测，真正的 Go 重解析由上层控制通道（Phase 5/6 原语）负责；依赖 ASTNode 的 API 明确不可用（R1）。
 在真实 Windows + Java 21 环境完成 Phase 1 回归之前，不宣称"第一版支持 Windows"。

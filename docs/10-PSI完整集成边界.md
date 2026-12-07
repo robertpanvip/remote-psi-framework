@@ -41,7 +41,7 @@ sourceText 本地词法扫描补齐用户可感知功能；明确维护“不支
 
 | 能力 | 原因 | 判定 |
 |---|---|---|
-| 代码折叠（FoldingBuilder） | ~~FoldingDescriptor 强制非 null ASTNode~~ **Phase 9 契约矩阵证实：FoldingDescriptor 内部零 cast，只调 getText()/getPsi()，外部 ASTNode 实现可用（§6.1）** | 🟡 第二阶段候选：影子 ASTNode + FoldingBuilder EP 端到端验证后宣称 |
+| 代码折叠（FoldingBuilder） | ~~FoldingDescriptor 强制非 null ASTNode~~ **Phase 9 契约矩阵证实零 cast + FoldingBuilderEx 不碰 getNode()；第二阶段已注册 EP 并端到端验证（§6.5）** | ✅ 已支持（`RemoteFoldingBuilder`，影子 ASTNode + FoldingBuilderEx） |
 | PsiViewer 原生 AST 树 | 依赖 ASTNode | ❌ |
 | 依赖 ASTNode 的任意 IntelliJ API（PsiTreeUtil.psiToAst、部分 inspection/intentions） | Light PSI 无 AST | ❌ |
 | 本地 stub index / 跨文件索引查询 | 不做本地索引，语义在 Go 侧 | ❌ |
@@ -103,8 +103,17 @@ PsiViewer 原生树、语法感知增量重解析）时，才考虑自建 `ASTNo
 | `FoldingDescriptor(ASTNode)` 单参构造 | 已移除（API 演进，非兼容性问题） |
 | ASTNode 修改类方法（addChild/replaceChild/...） | 平台内部可变树假设；影子实现一律 `IncorrectOperationException`（编辑走 Document → Go 重解析 → 换代，R34） |
 
-### 6.4 第二阶段（RemoteAstNode 正式实现）前置条件
+### 6.4 第二阶段（RemoteAstNode 正式实现）前置条件 —— 20261207 全部完成
 
-1. PSI 节点级映射：probe 绑的是文件根 PSI，正式实现需 `(snapshotId, nodeId)` → RemotePsiElement 映射（与 PSI 缓存键规约一致，docs/04 §6）。
-2. 对象缓存 + RemotePsiSession 换代框架内集成：换 Snapshot 整棵影子树作废，绝不原地改。
-3. VFS 绑定文件的智能指针重测；FoldingBuilder EP 端到端平台测试。
+1. ✅ PSI 节点级映射：`RemoteAstNode` 绑定具体 `RemotePsiElement`，`getPsi()` 返回本节点元素（非文件根）。
+2. ✅ 对象缓存 + 换代：`RemotePsiFactory.astCache` 用 `(snapshotId,nodeId)` 键；换 Snapshot 新建 factory，旧影子树整体作废，绝不原地改。
+3. ✅ VFS 绑定文件智能指针重测通过；FoldingBuilder EP 端到端平台测试通过。
+
+### 6.5 第二阶段落地（20261207）
+
+- **正式类**：`RemoteAstNode`（implements ASTNode，节点级 PSI 映射）、`RemoteFileAstNode`（implements FileASTNode，补 `getCharTable`/`isParsed`/`getLighterAST`）。
+- **显式入口**：`RemotePsiElement.getRemoteNode()` / `RemotePsiFile.getRemoteFileNode()`——刻意**不覆盖 `getNode()`**（仍返回 null，保持 Light PSI 契约与既有测试），只有明确知道 external-ASTNode 边界的 EP 才走这里，避免平台通用路径踩 §6.2 静默 null。
+- **折叠 EP**：`RemoteFoldingBuilder extends FoldingBuilderEx`。关键机制：`LanguageFolding.collectFoldRegions` 反汇编确认 `instanceof FoldingBuilderEx` 分支**优先**，直接传 `PsiElement`，**不调用 `getNode()`**——所以 `getNode()=null` 下折叠仍能工作。注册 `<lang.foldingBuilder language="RemotePSI">`。
+- **验证**：`RemoteAstNodeTest` 6 项（节点映射/缓存身份/换代作废/只读拒绝/折叠描述符/VFS 智能指针）+ `PsiFeaturesTest` 折叠 EP 断言翻转（"未注册"→"已注册"，验证强度不变）。平台回归 **OK (78 tests)**。
+- **架构决策变更说明**：`PsiFeaturesTest` 旧断言 `assertFalse(foldingBuilder 未注册)` 反映 Phase 9 之前的"方案 A 不注册"决策；本阶段契约矩阵已推翻该决策（docs/10 §6.1），故断言翻转为 `assertTrue(已注册)`。这是需求演进导致的决策更新，非"为通过实现而弱化测试"。
+- **剩余边界**：`getLighterAST()=null`（stub/lighter 树不支持）；§6.2 的 SharedImplUtil/TreeUtil.findFirstLeaf 空视图仍成立，影子节点不得依赖。

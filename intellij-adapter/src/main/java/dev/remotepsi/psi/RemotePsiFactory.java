@@ -1,9 +1,12 @@
 package dev.remotepsi.psi;
 
+import com.intellij.lang.ASTNode;
 import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
+import com.intellij.psi.tree.IElementType;
 import dev.remotepsi.reader.SnapshotReader;
+import org.jetbrains.annotations.NotNull;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -48,6 +51,8 @@ public final class RemotePsiFactory {
     private final SemanticRpcClient rpc;
     private final RemotePsiFile file;
     private final ConcurrentMap<PsiKey, RemotePsiElement> cache = new ConcurrentHashMap<>();
+    /** 影子 ASTNode 缓存：与 PSI 共用 (snapshotId,nodeId) 键，换代随 factory 整体作废。 */
+    private final ConcurrentMap<PsiKey, RemoteAstNode> astCache = new ConcurrentHashMap<>();
 
     private final String fileName;
     private final FileType fileType;
@@ -201,9 +206,38 @@ public final class RemotePsiFactory {
         return new RemotePsiElement(manager, language, snapshot, node, this, containingFile);
     }
 
+    /**
+     * 影子 ASTNode（Phase 9 第二阶段）：按 (snapshotId,nodeId) 返回同一代同一节点的
+     * 唯一 ASTNode，绑定对应的 PSI 元素。根节点返回 {@link RemoteFileAstNode}。
+     *
+     * <p>这是显式入口——不覆盖 {@code getNode()}（仍返回 null，保持 Light PSI 契约），
+     * 供折叠等需要 AST 视图的 EP 使用。换 Snapshot 时新建 factory，旧 ASTNode 自然作废。
+     */
+    public @NotNull ASTNode getAstNode(@NotNull SnapshotReader.NodeView node) {
+        PsiKey key = new PsiKey(snapshot.snapshotId, node.nodeId());
+        return astCache.computeIfAbsent(key, k -> {
+            RemotePsiElement psi = create(node, file);
+            IElementType type = ProbeAstNode.elementTypeFor(language);
+            boolean isRoot = node.index() == snapshot.root().index();
+            return isRoot
+                    ? new RemoteFileAstNode(this, snapshot, node, type, psi)
+                    : new RemoteAstNode(this, snapshot, node, type, psi);
+        });
+    }
+
+    /** 文件根的 FileASTNode 视图（显式入口，折叠 EP 用）。 */
+    public @NotNull RemoteFileAstNode getFileAstNode() {
+        return (RemoteFileAstNode) getAstNode(snapshot.root());
+    }
+
     /** 当前 Snapshot 中已缓存的 PSI 对象数量（测试/诊断用）。 */
     public int cachedCount() {
         return cache.size();
+    }
+
+    /** 当前 Snapshot 中已缓存的影子 ASTNode 数量（测试/诊断用）。 */
+    public int cachedAstNodeCount() {
+        return astCache.size();
     }
 
     /**

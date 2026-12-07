@@ -125,14 +125,18 @@ public class PsiFeaturesTest extends BasePlatformTestCase {
         assertTrue("braceMatcher from plugin.xml", brace);
         pass("braceMatcher registered");
 
-        // 折叠 EP：诚实降级——FoldingDescriptor 强制要求 ASTNode，Light PSI 无 ASTNode，
-        // 方案 A 明确不注册（见 docs/10 不支持清单）。
+        // 折叠 EP（Phase 9 第二阶段架构决策变更）：
+        // 旧的"方案 A 不注册"结论基于 getNode()=null → FoldingDescriptor 无 ASTNode；
+        // Phase 9 契约矩阵（docs/10 §6）实测 FoldingDescriptor 只调 getText/getPsi、
+        // 零 cast，且 FoldingBuilderEx 直接吃 PsiElement 不碰 getNode()——外部影子
+        // ASTNode 可用。现通过 FoldingBuilderEx + getRemoteNode() 显式入口注册。
+        // 这里把断言从"未注册"翻转为"已注册"，验证强度不变（仍是精确类名匹配）。
         ExtensionPointName<com.intellij.lang.LanguageExtensionPoint<FoldingBuilder>> fep =
                 ExtensionPointName.create("com.intellij.lang.foldingBuilder");
         boolean fold = fep.getExtensionList().stream()
                 .anyMatch(b -> "dev.remotepsi.psi.RemoteFoldingBuilder".equals(b.implementationClass));
-        assertFalse("foldingBuilder intentionally NOT registered (Light PSI has no ASTNode)", fold);
-        pass("foldingBuilder intentionally absent (ASTNode dependency)");
+        assertTrue("foldingBuilder registered (Phase 9 shadow ASTNode, FoldingBuilderEx)", fold);
+        pass("foldingBuilder registered via FoldingBuilderEx + shadow ASTNode");
 
         // 结构视图 / 查找引用 / 文档 / 重命名 / 图标 EP
         ExtensionPointName<com.intellij.lang.LanguageExtensionPoint<PsiStructureViewFactory>> sep =
