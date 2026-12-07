@@ -43,6 +43,10 @@ type command struct {
 	DocumentID        flexUint64 `json:"documentId"`
 	SnapshotID        flexUint64 `json:"snapshotId"`
 	Version           flexUint64 `json:"version"`
+	// ExpectedVersion：调用方断言的文档版本（0 = 不校验）。
+	// 语义操作（DIAGNOSE/DEFINITION/REFERENCES/RESOLVE/FIND_USAGES/RENAME/COMPLETE）
+	// 在 ExpectedVersion > 0 时先与文档当前版本比对，过期请求直接拒绝（整改 P1-6）。
+	ExpectedVersion   flexUint64 `json:"expectedVersion"`
 	URI               string     `json:"uri"`
 	Text              string     `json:"text"`
 	OffsetUtf16       int        `json:"offsetUtf16"`
@@ -76,6 +80,19 @@ type server struct {
 
 func (s *server) dispatch(c *command) response {
 	start := time.Now()
+	// 语义操作版本校验（整改 P1-6）：调用方携带 expectedVersion 且 >0 时，
+	// 与文档当前版本不一致的过期请求直接拒绝——不执行 LSP 调用、不返回结果。
+	switch c.Op {
+	case "DIAGNOSE", "DEFINITION", "REFERENCES", "RESOLVE", "FIND_USAGES", "RENAME", "COMPLETE":
+		if ev := c.ExpectedVersion.u64(); ev > 0 {
+			d := s.snapshotMeta(c.URI)
+			if d.version != ev {
+				return response{OK: false,
+					Error:     fmt.Sprintf("stale request: expected version %d, document at %d", ev, d.version),
+					ElapsedMs: elapsed(start)}
+			}
+		}
+	}
 	switch c.Op {
 	case "OPEN_DOCUMENT":
 		res, err := s.svc.OpenDocument(c.URI, c.Text, c.Version.u64(), c.SnapshotID.u64(), c.DocumentID.u64())

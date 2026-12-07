@@ -17,6 +17,7 @@ rm -rf "$SNAP_DIR"; mkdir -p "$SNAP_DIR" "$HERE/classes"
 # 编译：产物不存在或源码新于 class 时重编（避免协议升级后陈旧 class 误读）
 JAVA_SRCS=(
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java"
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotValidator.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/Main.java"
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/QueryTest.java"
 )

@@ -38,6 +38,8 @@ type tsNode struct {
 type tsParseResult struct {
 	Source string
 	Nodes  []tsNode
+	// idIndex：nodeId -> Nodes 下标的惰性哈希（NodeByID 用），由首次调用构建。
+	idIndex map[uint64]int
 }
 
 func stableID(path string) uint64 {
@@ -280,19 +282,32 @@ func ParseTokens(src string) *tsParseResult {
 
 // NodeAtOffset 返回覆盖 UTF-16 offset 的 token 节点；找不到返回 nil。
 // off 参数是 UTF-16 code unit 偏移（与 Snapshot/IDEA Document 对齐）。
+//
+// 整改 P1-6：scanTokens 产出的 token 按 StartByte 单调递增且互不重叠，
+// 故用二分查找替代旧版 O(n) 线性扫描（大文件高频调用场景）。
 func (r *tsParseResult) NodeAtOffset(off int) *tsNode {
 	if off < 0 {
 		return nil
 	}
 	byteOff := r.byteOffsetForUtf16(off)
-	for i := range r.Nodes {
-		n := &r.Nodes[i]
-		if n.TypeID == TypeFile {
-			continue
+	// 排除 File 根节点（index 0），从 index 1 开始二分。
+	lo, hi := 1, len(r.Nodes)-1
+	pos := -1
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		if int(r.Nodes[mid].StartByte) <= byteOff {
+			pos = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
 		}
-		if int(n.StartByte) <= byteOff && byteOff < int(n.EndByte) {
-			return n
-		}
+	}
+	if pos < 1 {
+		return nil
+	}
+	n := &r.Nodes[pos]
+	if int(n.StartByte) <= byteOff && byteOff < int(n.EndByte) {
+		return n
 	}
 	return nil
 }
@@ -307,11 +322,17 @@ func (r *tsParseResult) NodeIDAtOffset(off int) uint64 {
 }
 
 // NodeByID 返回指定稳定 ID 的节点；找不到返回 nil。
+// 整改 P1-6：惰性建立 nodeId -> index 哈希，替代 O(n) 线性扫描。
 func (r *tsParseResult) NodeByID(id uint64) *tsNode {
-	for i := range r.Nodes {
-		if r.Nodes[i].NodeID == id {
-			return &r.Nodes[i]
+	if r.idIndex == nil {
+		idx := make(map[uint64]int, len(r.Nodes))
+		for i := range r.Nodes {
+			idx[r.Nodes[i].NodeID] = i
 		}
+		r.idIndex = idx
+	}
+	if pos, ok := r.idIndex[id]; ok {
+		return &r.Nodes[pos]
 	}
 	return nil
 }

@@ -55,8 +55,21 @@ public final class RemotePsiManager {
         return register(reader, fileName);
     }
 
-    /** 用已打开的 Reader 注册工厂（便于生命周期门面统一管理 Reader 租约）。 */
+    /** 用已打开的 Reader 注册工厂（便于生命周期门面统一管理 Reader 租约）。
+     *
+     *  整改 A1：版本单调防线——同一 documentId 的 Snapshot 按携带的 documentVersion
+     *  单调递增注册；低于当前版本的迟到结果直接拒绝（IllegalStateException），
+     *  绝不让旧版本降级 currentVersion 指针。
+     *
+     *  @throws IllegalStateException 迟到的旧版本 Snapshot
+     */
     public RemotePsiFile register(SnapshotReader reader, String fileName) {
+        Long cv = currentVersion.get(reader.documentId);
+        if (cv != null && reader.documentVersion < cv) {
+            throw new IllegalStateException(
+                    "stale snapshot rejected: documentId=" + reader.documentId
+                            + " version=" + reader.documentVersion + " < current=" + cv);
+        }
         RemotePsiFactory factory = new RemotePsiFactory(
                 psiManager, language, reader, rpc, fileName, fileType);
         RemotePsiFile file = factory.getFile();

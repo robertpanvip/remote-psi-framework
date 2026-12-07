@@ -46,7 +46,7 @@ public final class SnapshotReader implements AutoCloseable {
 
     private final Path path;
     private final FileChannel channel;
-    private final long fileSize;
+    final long fileSize; // 包内可见：SnapshotValidator 校验用
     private final long segmentSize;
     private final List<MappedByteBuffer> segments;
     // 生命周期：close() 后置 false。PSI isValid() 依赖此标志判断快照是否仍存活。
@@ -108,7 +108,9 @@ public final class SnapshotReader implements AutoCloseable {
         this.parserVersion = rawInt(124);
         long reserved = rawLong(128);
         if (reserved != 0) throw new InvalidSnapshotException("reserved field must be 0: " + reserved);
-        validateLayout();
+        // 整改 P1-3：统一验证入口。Header/Section/Node/Tree/Text 五层校验，
+        // 非法 Snapshot（溢出偏移/重复 nodeId/循环树/非法 UTF-8）在 PSI 使用前被拒绝。
+        SnapshotValidator.validate(this);
     }
 
     /** 打开并校验一个 Snapshot；只读分段映射。 */
@@ -170,24 +172,6 @@ public final class SnapshotReader implements AutoCloseable {
 
     /** Snapshot 文件大小（应与 header.totalSize 一致）。 */
     public long fileSize() { return fileSize; }
-
-    /** 全面边界校验：offset 越界、表重叠、count 合理 */
-    private void validateLayout() {
-        if (totalSize != fileSize) {
-            throw new InvalidSnapshotException("totalSize mismatch: header=" + totalSize + " actual=" + fileSize);
-        }
-        if (nodeTableCount < 0 || nodeTableCount > Long.MAX_VALUE / NODE_RECORD_SIZE) {
-            throw new InvalidSnapshotException("node table count overflow: " + nodeTableCount);
-        }
-        long nodeTableEnd = nodeTableOffset + nodeTableCount * NODE_RECORD_SIZE;
-        if (nodeTableOffset < HEADER_SIZE) throw new InvalidSnapshotException("node table overlaps header");
-        if (nodeTableEnd > totalSize) throw new InvalidSnapshotException("node table out of bounds");
-        if (stringTableOffset != nodeTableEnd) throw new InvalidSnapshotException("string table gap/overlap");
-        if (stringTableOffset + stringTableSize > totalSize) throw new InvalidSnapshotException("string table out of bounds");
-        if (sourceTextOffset != stringTableOffset + stringTableSize) throw new InvalidSnapshotException("source text gap/overlap");
-        if (sourceTextOffset + sourceTextSize > totalSize) throw new InvalidSnapshotException("source text out of bounds");
-        if (rootNodeIndex >= nodeTableCount) throw new InvalidSnapshotException("root index out of bounds");
-    }
 
     // ---- 分段随机访问层：所有上层 getter 只依赖这里的 read* 方法 ----
 
@@ -261,6 +245,9 @@ public final class SnapshotReader implements AutoCloseable {
         return out;
     }
 
+    /** 包内只读访问（SnapshotValidator 校验用）。 */
+    byte[] readBytesPublic(long off, int len) { return readBytes(off, len); }
+
     private long readLong(long off) {
         check(off >= 0 && off + 8 <= totalSize, "long read OOB @ " + off);
         return rawLong(off);
@@ -298,7 +285,15 @@ public final class SnapshotReader implements AutoCloseable {
             byte[] b = s.readBytes(s.stringTableOffset + off, len);
             return new String(b, StandardCharsets.UTF_8);
         }
-        public boolean isValid() { return parentIndex() == INVALID_INDEX || true; }
+        public boolean isValid() {
+            // 整改 A8（旧实现恒真，笔误级缺陷）：
+            // 基础合法性 = 未关闭 + 索引在界内 + 非自引用父节点。
+            // 深度校验由 open() 时的 SnapshotValidator 统一负责。
+            if (!s.isAlive()) return false;
+            if (index < 0 || index >= s.nodeTableCount) return false;
+            long p = parentIndex();
+            return p == INVALID_INDEX || (p != index && p >= 0 && p < s.nodeTableCount);
+        }
     }
 
     public NodeView nodeAt(long index) {

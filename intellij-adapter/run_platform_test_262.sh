@@ -57,11 +57,28 @@ for NAME in 甲 乙 丙 丁 戊 己 庚 辛; do
     -session 1 -document "$((300 + IDX))" -tree "$((3001 + IDX))" -snapshot "$SID" -version 1 >/dev/null
   IDX=$((IDX + 1))
 done
+# 一致性测试所需的多版本快照（RemotePsiSessionConsistencyTest：document 9000, v1/v2/v3）
+mkdir -p "$SNAP_DIR/consistency"
+"$ROOT/integration/gowriter" -src 'func add(a, b) { return a; }' -out "$SNAP_DIR/consistency" \
+  -session 9 -document 9000 -tree 9001 -snapshot 9001 -version 1 >/dev/null
+"$ROOT/integration/gowriter" -src 'func sum(m, n) { return m; }' -out "$SNAP_DIR/consistency" \
+  -session 9 -document 9000 -tree 9001 -snapshot 9002 -version 2 >/dev/null
+"$ROOT/integration/gowriter" -src 'func v3 text here(x) { return x; }' -out "$SNAP_DIR/consistency" \
+  -session 9 -document 9000 -tree 9001 -snapshot 9003 -version 3 >/dev/null
 
 echo "===== [2/4] 编译适配层 + 测试（JDK25）====="
 rm -rf "$OUT" && mkdir -p "$OUT/test"
 if ! "$JDK/bin/javac" -cp "$CP" -d "$OUT" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/Json.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/ControlChannel.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/SnapshotLifecycle.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotValidator.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/RemoteRuntime.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/RuntimeSupport.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/GoRemoteRuntime.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/MockRemoteRuntime.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/RemoteRuntimeLoader.java" \
   "$HERE"/src/main/java/dev/remotepsi/psi/*.java >"$OUT/compile-main.log" 2>&1; then
   cat "$OUT/compile-main.log"; echo "[error] 适配层编译失败"; exit 3
 fi
@@ -113,6 +130,7 @@ JAVA_OPTS+=(
   -Didea.plugins.path="$SDK/plugins"
   -Didea.log.path="$ART/idea-test-log-262"
   -Dremote.psi.snapshot="$SNAP_DIR/snapshot-5001.bin"
+  -Dremote.psi.snapshot.dir="$SNAP_DIR/consistency"
   -Dremote.psi.phase8.snapshots="$PHASE8_SNAPS"
 )
 # 用 @argfile 传递超长 classpath（jar 数 > 500 时命令行超限）
@@ -124,5 +142,8 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.DocumentWriteTest \
   dev.remotepsi.psi.VfsPluginTest \
   dev.remotepsi.psi.Phase8ConcurrencyTest \
-  dev.remotepsi.psi.PsiFeaturesTest
+  dev.remotepsi.psi.PsiFeaturesTest \
+  dev.remotepsi.psi.RemotePsiSessionConsistencyTest \
+  dev.remotepsi.psi.RuntimeSpiTest \
+  dev.remotepsi.reader.SnapshotValidatorTest
 echo "===== 完成 ====="

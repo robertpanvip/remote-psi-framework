@@ -200,15 +200,17 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         return resolveCache.get(nodeId);
     }
 
-    /** 异步 FindUsages。 */
+    /** 异步 FindUsages（整改 A5：结果同时校验 snapshotId 与 documentVersion）。 */
     public CompletableFuture<long[]> findUsagesAsync(long nodeId) {
         final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
         return CompletableFuture.supplyAsync(() -> {
             try {
                 Map<String, Object> r = channel.call(Json.cmd("FIND_USAGES",
                         "documentId", documentId, "nodeId", java.lang.Long.toUnsignedString(nodeId)));
                 if (!Json.asBool(r.get("ok"))) throw new RuntimeException("FIND_USAGES: " + r.get("error"));
-                if (Json.asLong(r.get("snapshotId")) != expectedSnap) {
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                        || Json.asLong(r.get("version")) != expectedVer) {
                     staleDiscarded.incrementAndGet();
                     return new long[0];
                 }

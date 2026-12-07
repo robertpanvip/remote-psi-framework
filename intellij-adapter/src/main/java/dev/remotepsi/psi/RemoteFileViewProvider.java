@@ -125,6 +125,20 @@ public final class RemoteFileViewProvider extends AbstractFileViewProvider {
     }
 
     @Override public long getModificationStamp() { return snapshot.documentVersion; }
-    @Override public boolean supportsIncrementalReparse(@NotNull Language lang) { return true; }
-    @Override public void rootChanged(@NotNull PsiFile psiFile) { /* 不可变快照 */ }
+
+    /**
+     * 整改 A3：诚实声明不支持增量重解析。
+     * Snapshot 是不可变整体，没有逐节点增量重解析能力；PSI 更新由
+     * {@link RemotePsiSession}（自定义 Snapshot 管理层）在显式切换边界完成：
+     * 新 Snapshot 就绪 -> 新 generation 工厂 -> current 指针原子切换。
+     * 声明 true 而空实现 rootChanged 会误导平台做增量路径优化，必须为 false。
+     */
+    @Override public boolean supportsIncrementalReparse(@NotNull Language lang) { return false; }
+
+    /**
+     * 平台在文件内容变化时通知。Light PSI 无 AST 可增量更新；
+     * 真实 PSI 更新走 RemotePsiSession 状态机（DIRTY -> PARSING -> SWITCHING），
+     * 这里只做幂等空操作（不是增量重解析入口）。
+     */
+    @Override public void rootChanged(@NotNull PsiFile psiFile) { /* 见 supportsIncrementalReparse 注释 */ }
 }

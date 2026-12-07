@@ -20,6 +20,7 @@ rm -rf "$SNAP_DIR" "$CLASSES"; mkdir -p "$SNAP_DIR" "$CLASSES"
 # 编译 Java 生命周期客户端
 javac -d "$CLASSES" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotValidator.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/Json.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/ControlChannel.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/SnapshotLifecycle.java" \

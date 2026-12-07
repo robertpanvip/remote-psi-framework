@@ -12,3 +12,6 @@ integration/snapshots/
 # IDE/系统
 .DS_Store
 *.log
+integration/bench/
+integration/benchgen
+runtime-go/integration/tsgoserver

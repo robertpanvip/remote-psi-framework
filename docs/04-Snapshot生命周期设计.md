@@ -81,3 +81,29 @@ Snapshot 5003: lease = 0   → 可回收
 - 不做双缓冲实时可变内存（用不可变 Snapshot + 文件发布）。
 - 不做 Snapshot 压缩（体积换简单性，Phase 8 再评估）。
 - 单文件 < 2GB（规避 MappedByteBuffer 上限）；超限走分片（Phase 8）。
+
+## 9. Document↔PSI↔Snapshot 一致性状态机（整改新增）
+
+Kotlin 侧由 `RemotePsiSession` 统一管理三个权威指针：`documentVersion`（单调递增）、
+`currentSnapshot`（当前代 Reader）、`psiGeneration`（PSI 换代计数）。
+
+```
+ CURRENT ──编辑──→ DIRTY ──发起解析──→ PARSING ──快照就绪──→ SWITCHING ──→ CURRENT
+    ▲                                                            │
+    └──────────────── 结果过期（丢弃，保持原状态）────────────────┘
+```
+
+不变式（全部有一致性测试 A–I 覆盖，见 `RemotePsiSessionConsistencyTest`）：
+
+| 不变式 | 保证 |
+|---|---|
+| 版本单调 | snapshot 就绪回调做 `(documentId, documentVersion, snapshotId)` 三重身份校验，任一不符即丢弃 |
+| 过期结果丢弃 | PARSING/DIRTY 期间新编辑使在途结果作废；结果到达时 dv 不匹配 → 丢弃，**不降级** CURRENT |
+| PSI 不可变绑定 | 旧 PSI 元素继续指向旧 Snapshot（不重指向新 Snapshot）；新查询走 Session current 指针 |
+| 旧代释放安全 | `releaseGeneration` 禁止释放当前代；旧 Reader 关闭后其 PSI `isValid()==false`，访问返回干净失败 |
+| 快照打开失败 | CURRENT/DIRTY 保持，session 标记语义过期（isSemanticStale），可重试 |
+
+解析调度约束：**不在 Read Action 内同步等待 Go Runtime**。`RemoteDocumentSync` 的编辑
+回调经 `invokeLater` 调度（EDT+写锁内执行写入），无 `invokeAndWait`；解析由
+`RuntimeParseBridge` 在后台线程发起，回调线程只做 Session 状态提交。
+

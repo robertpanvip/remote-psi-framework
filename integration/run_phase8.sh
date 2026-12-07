@@ -18,6 +18,7 @@ echo "[build] 编译 Go writer 与 Java reader..."
 (cd "$ROOT/runtime-go" && go build -o "$HERE/gowriter" ./cmd/gowriter)
 javac -d "$HERE/classes" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotValidator.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/Main.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/QueryTest.java"
 

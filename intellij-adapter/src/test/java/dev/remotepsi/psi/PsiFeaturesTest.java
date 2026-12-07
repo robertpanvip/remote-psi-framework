@@ -285,6 +285,14 @@ public class PsiFeaturesTest extends BasePlatformTestCase {
         assertNotNull(psi);
         Document doc = psi.getViewProvider().getDocument();
         assertNotNull("view provider exposes real Document", doc);
+        // 整改 A4：初始文本写入为非阻塞（invokeLater 调度，绝不 invokeAndWait），
+        // 断言内容不变，但需轮询等待异步写入完成（超时 5s 视为失败）。
+        // 每轮用平台测试工具泵 IdeEventQueue，让排队的 setText 得以执行
+        long deadline = System.currentTimeMillis() + 5000;
+        while (!sourceText().equals(doc.getText()) && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+            com.intellij.testFramework.PlatformTestUtil.dispatchAllEventsInIdeEventQueue();
+        }
         assertEquals("Document text == Snapshot text", sourceText(), doc.getText());
 
         long docId = readLongField(reader, "documentId");

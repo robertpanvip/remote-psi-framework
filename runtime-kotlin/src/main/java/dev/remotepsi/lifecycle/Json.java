@@ -57,6 +57,9 @@ public final class Json {
         return b.append('}').toString();
     }
 
+    /** 公开 JSON 字符串转义（Runtime SPI 组装命令用）。 */
+    public static String quoteValue(String s) { return quote(s); }
+
     private static String toJson(Object v) {
         if (v == null) return "null";
         if (v instanceof Number || v instanceof Boolean) return v.toString();

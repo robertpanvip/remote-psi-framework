@@ -55,8 +55,12 @@ public final class RemoteLightFileViewProvider extends UserDataHolderBase implem
     @Override public boolean isEventSystemEnabled() { return false; }
     @Override public boolean isPhysical() { return false; }
     @Override public long getModificationStamp() { return snapshot.documentVersion; }
-    @Override public boolean supportsIncrementalReparse(@NotNull Language lang) { return true; }
-    @Override public void rootChanged(@NotNull PsiFile psiFile) { /* 不可变快照 */ }
+
+    /** 整改 A3：诚实声明不支持增量重解析（Snapshot 不可变整体；PSI 更新走 RemotePsiSession）。 */
+    @Override public boolean supportsIncrementalReparse(@NotNull Language lang) { return false; }
+
+    /** 见 supportsIncrementalReparse：Light PSI 无 AST，无增量入口。 */
+    @Override public void rootChanged(@NotNull PsiFile psiFile) { /* 显式切换边界在 RemotePsiSession */ }
     @Override public void beforeContentsSynchronized() { /* no-op */ }
     @Override public void contentsSynchronized() { /* no-op */ }
     @Override public @NotNull FileViewProvider clone() {
