@@ -46,6 +46,17 @@ PHASE8_SNAPS=$(ls "$SNAP_DIR"/snapshot-61*.bin 2>/dev/null | tr '\n' ',' | sed '
 echo "===== [1/4] 生成 v2 快照 ====="
 mkdir -p "$SNAP_DIR"
 (cd "$ROOT/runtime-go" && go build -o "$ROOT/integration/gowriter" ./cmd/gowriter)
+
+# ShmTransportTest 依赖：后台 shmserver 向 /dev/shm arena 持续逐代发布（interval 400ms，
+# -continuous 覆盖 IDEA 平台启动时间——启动本身 >> 10s，固定代会在测试运行前发布完）。
+# 退出时 trap 清理进程与 arena，保证重复执行可复现。
+SHM_ARENA=/dev/shm/remotepsi-platform-$$
+(cd "$ROOT/runtime-go" && go build -o "$ART/shmserver" ./cmd/shmserver)
+"$ART/shmserver" -arena "$SHM_ARENA" -gens 1 -interval 400 -continuous -slots 64 \
+  -snapshot-base 9500 -document 9300 >"$ART/shmserver.log" 2>&1 &
+SHM_PID=$!
+cleanup_shm() { kill "$SHM_PID" 2>/dev/null; wait "$SHM_PID" 2>/dev/null; rm -f "$SHM_ARENA"; }
+trap cleanup_shm EXIT
 "$ROOT/integration/gowriter" -src 'func 加法(甲, 乙) { return 甲; }' -out "$SNAP_DIR" \
   -session 1 -document 100 -tree 1001 -snapshot 5001 -version 1 >/dev/null
 "$ROOT/integration/gowriter" -src 'func 加法(甲, 乙) { return 甲 + 乙; }' -out "$SNAP_DIR" \
@@ -84,6 +95,10 @@ if ! "$JDK/bin/javac" -cp "$CP" -d "$OUT" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/GoRemoteRuntime.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/MockRemoteRuntime.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/RemoteRuntimeLoader.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/SnapshotSource.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmArenaReader.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmSnapshotSource.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmRemoteRuntime.java" \
   "$HERE"/src/main/java/dev/remotepsi/psi/*.java >"$OUT/compile-main.log" 2>&1; then
   cat "$OUT/compile-main.log"; echo "[error] 适配层编译失败"; exit 3
 fi
@@ -137,6 +152,7 @@ JAVA_OPTS+=(
   -Dremote.psi.snapshot="$SNAP_DIR/snapshot-5001.bin"
   -Dremote.psi.snapshot.dir="$SNAP_DIR/consistency"
   -Dremote.psi.phase8.snapshots="$PHASE8_SNAPS"
+  -Dremote.psi.shm.arena="$SHM_ARENA"
 )
 # 用 @argfile 传递超长 classpath（jar 数 > 500 时命令行超限）
 ARGFILE="$OUT/java-args.txt"
@@ -151,5 +167,6 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.RemotePsiSessionConsistencyTest \
   dev.remotepsi.psi.RuntimeSpiTest \
   dev.remotepsi.psi.AstNodeContractTest \
+  dev.remotepsi.psi.ShmTransportTest \
   dev.remotepsi.reader.SnapshotValidatorTest
 echo "===== 完成 ====="

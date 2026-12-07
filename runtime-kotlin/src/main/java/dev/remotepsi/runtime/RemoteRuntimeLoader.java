@@ -72,4 +72,24 @@ public final class RemoteRuntimeLoader {
             }
         });
     }
+
+    /** SharedMemory arena 工厂（配置键 "arenaPath"；读取外部 shmserver 发布的代）。 */
+    public static void registerShm() {
+        register("shm-arena", new RuntimeFactory() {
+            @Override public String id() { return "shm-arena"; }
+            @Override public RemoteRuntime create(Map<String, String> config) {
+                String arena = config.get("arenaPath");
+                if (arena == null) throw new IllegalArgumentException("shm-arena requires config arenaPath");
+                // 反射创建：旧脚本只编译 runtime SPI 五文件时无需 shm 类在编译期存在；
+                // 真正调用 registerShm/create 的装配方必须把 shm 包加入 classpath。
+                try {
+                    Class<?> cls = Class.forName("dev.remotepsi.shm.ShmRemoteRuntime");
+                    return (RemoteRuntime) cls.getConstructor(java.nio.file.Path.class)
+                            .newInstance(java.nio.file.Path.of(arena));
+                } catch (ReflectiveOperationException e) {
+                    throw new IllegalStateException("shm-arena runtime unavailable (missing shm classes)", e);
+                }
+            }
+        });
+    }
 }

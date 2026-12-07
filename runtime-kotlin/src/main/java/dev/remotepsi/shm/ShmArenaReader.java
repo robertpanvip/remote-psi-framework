@@ -39,6 +39,7 @@ public final class ShmArenaReader implements AutoCloseable {
     static final int SLOFF_EPOCH = 0;
     static final int SLOFF_SNAPSHOT_ID = 8;
     static final int SLOFF_DATA_SIZE = 16;
+    static final int SLOFF_REFCOUNT = 24;  // Go 发布方只选 refCount==0 的 slot
 
     public static final long MAGIC = 0x3153_5249_5350_5249L;
     public static final long NO_SLOT = 0xFFFF_FFFF_FFFF_FFFFL;
@@ -126,25 +127,101 @@ public final class ShmArenaReader implements AutoCloseable {
             ByteBuffer sh = channel.map(FileChannel.MapMode.READ_ONLY, slotBase, SLOT_HEADER_SIZE)
                     .order(ByteOrder.LITTLE_ENDIAN);
             long slotEpoch = getLong(sh, SLOFF_EPOCH);
-            long snapshotId = getLong(sh, SLOFF_SNAPSHOT_ID);
-            long dataSize = getLong(sh, SLOFF_DATA_SIZE);
-            if (slotEpoch != epoch || dataSize <= 0 || dataSize > slotStride - SLOT_HEADER_SIZE) {
-                continue; // 发布中（读到旧 slot header 或未完成写入）：重试
+            if (slotEpoch != epoch) {
+                continue; // 发布中（读到旧 slot header）：重试
             }
-            // 独立短命 channel：SnapshotReader.close() 会关闭它传入的 channel，
-            // 不能共享本 reader 的 arena channel（否则下一代读取直接 ClosedChannelException）。
-            try (FileChannel sch = FileChannel.open(path, StandardOpenOption.READ)) {
-                SnapshotReader r = SnapshotReader.open(sch,
-                        slotBase + SLOT_HEADER_SIZE, dataSize, path, SnapshotReader.defaultSegmentSize());
-                // 身份复核：映射到的 snapshotId 必须等于 slotHeader 声明值（ABA/复用防线）
-                if (r.snapshotId != snapshotId) {
-                    r.close();
-                    continue;
-                }
-                return r;
-            }
+            return openSlotChecked(slot, epoch);
         }
         throw new IOException("epoch check did not stabilize after " + MAX_EPOCH_RETRIES + " retries");
+    }
+
+    /**
+     * 按 (slot, epoch) 精确打开历史代（ShmSnapshotSource 用）。
+     * epoch 已变（slot 被复用）时抛 IOException——这是"旧来源不可再打开"的正确语义，
+     * 而不是静默映射到新代数据（ABA 防线）。
+     */
+    public SnapshotReader openSlotChecked(long slot, long epoch) throws IOException {
+        if (slot < 0 || slot >= slotCount) throw new IOException("slot out of range: " + slot);
+        long slotBase = dataOffset + slot * slotStride;
+        ByteBuffer sh = channel.map(FileChannel.MapMode.READ_ONLY, slotBase, SLOT_HEADER_SIZE)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        long slotEpoch = getLong(sh, SLOFF_EPOCH);
+        long snapshotId = getLong(sh, SLOFF_SNAPSHOT_ID);
+        long dataSize = getLong(sh, SLOFF_DATA_SIZE);
+        if (slotEpoch != epoch) {
+            throw new IOException("slot " + slot + " was reused: expected epoch " + epoch
+                    + " but found " + slotEpoch);
+        }
+        if (dataSize <= 0 || dataSize > slotStride - SLOT_HEADER_SIZE) {
+            throw new IOException("slot " + slot + " bad dataSize " + dataSize);
+        }
+        // PIN：原子 +1 slot.refCount，Go 发布方保证不复用被 pin 的 slot。
+        // 必须在 epoch 复核通过后 pin，随后再复核一次 epoch（防 pin 与 Go 发布竞态）。
+        Runnable unpin = pin(slot);
+        if (getLong(slotHeader(slot), SLOFF_EPOCH) != epoch) {
+            unpin.run();
+            throw new IOException("slot " + slot + " was reused during pin (epoch changed)");
+        }
+        // 独立 channel：SnapshotReader.close() 会关闭传入 channel，
+        // 不能在 try-with-resources 中包裹它——否则返回的 Reader 持有已关闭 channel。
+        FileChannel sch = FileChannel.open(path, StandardOpenOption.READ);
+        SnapshotReader r;
+        try {
+            r = SnapshotReader.open(sch,
+                    slotBase + SLOT_HEADER_SIZE, dataSize, path, SnapshotReader.defaultSegmentSize());
+        } catch (Throwable t) {
+            unpin.run();
+            sch.close();
+            throw t;
+        }
+        if (r.snapshotId != snapshotId) { // ABA/串包防线
+            r.close();
+            unpin.run();
+            throw new IOException("snapshotId mismatch in slot " + slot
+                    + ": header=" + Long.toUnsignedString(r.snapshotId)
+                    + " slot=" + Long.toUnsignedString(snapshotId));
+        }
+        r.addCloseHook(unpin); // Reader 关闭时归还引用计数
+        return r;
+    }
+
+    /** slot 引用计数 +1（跨进程原子），返回幂等的 unpin 句柄。 */
+    private Runnable pin(long slot) {
+        try (FileChannel rw = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+            ByteBuffer h = rw.map(FileChannel.MapMode.READ_WRITE,
+                    dataOffset + slot * slotStride + SLOFF_REFCOUNT, 8).order(ByteOrder.LITTLE_ENDIAN);
+            LONG_VIEW.getAndAdd(h, 0, 1L);
+        } catch (IOException e) {
+            throw new IllegalStateException("failed to pin slot " + slot, e);
+        }
+        java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> {
+            if (!released.compareAndSet(false, true)) return;
+            try (FileChannel rw = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+                ByteBuffer h = rw.map(FileChannel.MapMode.READ_WRITE,
+                        dataOffset + slot * slotStride + SLOFF_REFCOUNT, 8).order(ByteOrder.LITTLE_ENDIAN);
+                LONG_VIEW.getAndAdd(h, 0, -1L);
+            } catch (IOException e) {
+                throw new IllegalStateException("failed to unpin slot " + slot, e);
+            }
+        };
+    }
+
+    private ByteBuffer slotHeader(long slot) throws IOException {
+        return channel.map(FileChannel.MapMode.READ_ONLY,
+                dataOffset + slot * slotStride, SLOT_HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN);
+    }
+
+    /** 读取 slot 声明的 snapshotId（不打开 Reader，用于生成 descriptor）。 */
+    public long snapshotIdAt(long slot, long expectedEpoch) throws IOException {
+        if (slot < 0 || slot >= slotCount) throw new IOException("slot out of range: " + slot);
+        long slotBase = dataOffset + slot * slotStride;
+        ByteBuffer sh = channel.map(FileChannel.MapMode.READ_ONLY, slotBase, SLOT_HEADER_SIZE)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        if (getLong(sh, SLOFF_EPOCH) != expectedEpoch) {
+            throw new IOException("slot " + slot + " epoch changed (expected " + expectedEpoch + ")");
+        }
+        return getLong(sh, SLOFF_SNAPSHOT_ID);
     }
 
     @Override

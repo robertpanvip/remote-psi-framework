@@ -72,8 +72,13 @@ public final class RuntimeParseBridge implements RemotePsiSession.ParseExecutor 
                 return; // Session 保持 DIRTY；下一次编辑重试
             }
             try {
-                // 过期丢弃由 Session.onSnapshotReady 负责（后台线程，零 EDT 等待）
-                target.onSnapshotReady(desc.documentVersion, desc.snapshotId, desc.snapshotPath);
+                // 过期丢弃由 Session.onSnapshotReady 负责（后台线程，零 EDT 等待）。
+                // shm transport 通过 desc.source 传递 slot 身份；旧 Runtime 仍走文件路径。
+                if (desc.source != null) {
+                    target.onSnapshotReady(desc.documentVersion, desc.snapshotId, desc.source);
+                } else {
+                    target.onSnapshotReady(desc.documentVersion, desc.snapshotId, desc.snapshotPath);
+                }
             } catch (Exception e) {
                 failures.incrementAndGet();
                 if (errorSink != null) {

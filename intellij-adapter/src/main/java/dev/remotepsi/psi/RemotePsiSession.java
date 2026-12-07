@@ -2,6 +2,8 @@ package dev.remotepsi.psi;
 
 import dev.remotepsi.lifecycle.SnapshotLifecycle;
 import dev.remotepsi.reader.SnapshotReader;
+import dev.remotepsi.runtime.SnapshotSource;
+import dev.remotepsi.runtime.RuntimeSupport;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -110,6 +112,11 @@ public final class RemotePsiSession {
 
     /** 初始绑定：注册第一个 Snapshot 并把版本对齐到它携带的 documentVersion。 */
     public RemotePsiFile bindInitial(Path snapshotPath, String fileName) throws IOException {
+        return bindInitial(new RuntimeSupport.FileSnapshotSource(snapshotPath), fileName);
+    }
+
+    /** 初始绑定（任意快照来源：文件或 shm arena slot）。 */
+    public RemotePsiFile bindInitial(SnapshotSource source, String fileName) throws IOException {
         lock.lock();
         try {
             if (state != State.CURRENT || currentFactory != null) {
@@ -118,7 +125,7 @@ public final class RemotePsiSession {
         } finally {
             lock.unlock();
         }
-        SnapshotReader reader = SnapshotReader.open(snapshotPath);
+        SnapshotReader reader = source.open();
         RemotePsiFile file = registerAccepted(reader, fileName);
         documentVersion.set(reader.documentVersion);
         return file;
@@ -198,6 +205,13 @@ public final class RemotePsiSession {
      */
     public boolean onSnapshotReady(long resultDocumentVersion, long snapshotId, Path snapshotPath)
             throws IOException {
+        return onSnapshotReady(resultDocumentVersion, snapshotId,
+                new RuntimeSupport.FileSnapshotSource(snapshotPath));
+    }
+
+    /** 解析结果路径（任意快照来源）：身份三重校验与过期丢弃规则同上。 */
+    public boolean onSnapshotReady(long resultDocumentVersion, long snapshotId, SnapshotSource source)
+            throws IOException {
         lock.lock();
         try {
             PendingParse p = pending;
@@ -205,8 +219,7 @@ public final class RemotePsiSession {
             boolean stale = p == null || resultDocumentVersion != curDv || resultDocumentVersion < curDv;
             if (stale) {
                 staleParseDiscarded.incrementAndGet();
-                discardedByDv.put(resultDocumentVersion,
-                        snapshotPath == null ? "?" : snapshotPath.toString());
+                discardedByDv.put(resultDocumentVersion, source.describe());
                 // 若没有更新的在途请求，回到 DIRTY 等待下一次编辑触发
                 if (p == null && state == State.PARSING) state = State.DIRTY;
                 return false;
@@ -216,8 +229,8 @@ public final class RemotePsiSession {
             lock.unlock();
         }
 
-        // 映射 + 注册（I/O 在锁外）
-        SnapshotReader reader = SnapshotReader.open(snapshotPath);
+        // 映射 + 注册（I/O 在锁外）；shm transport 的 epoch 校验在 source.open() 内部
+        SnapshotReader reader = source.open();
         // 严格校验：documentId 必须属于本会话；documentVersion 必须匹配；
         // snapshotId 必须与回调声明一致（防串包）。
         if (reader.documentId != documentId || reader.documentVersion != resultDocumentVersion
@@ -238,7 +251,7 @@ public final class RemotePsiSession {
             PendingParse p = pending;
             if (p != null && p.documentVersion != resultDocumentVersion) {
                 staleParseDiscarded.incrementAndGet();
-                discardedByDv.put(resultDocumentVersion, String.valueOf(snapshotPath));
+                discardedByDv.put(resultDocumentVersion, source.describe());
                 try { reader.close(); } catch (IOException ignored) {}
                 state = State.DIRTY;
                 return false;

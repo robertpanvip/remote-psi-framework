@@ -476,9 +476,22 @@ public final class SnapshotReader implements AutoCloseable {
         return units;
     }
 
+    /** 关闭钩子（SharedMemory Core 用来归还 slot 引用计数；常规文件 Snapshot 无钩子）。 */
+    private final java.util.List<Runnable> closeHooks = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** 注册关闭钩子；重复 close 时只触发一次。 */
+    public void addCloseHook(Runnable hook) {
+        if (!alive) throw new IllegalStateException("reader already closed");
+        closeHooks.add(hook);
+    }
+
     @Override
     public void close() throws IOException {
+        if (!alive) return;
         alive = false;
         channel.close();
+        for (Runnable hook : closeHooks) {
+            try { hook.run(); } catch (RuntimeException ignored) { /* 钩子失败不影响 close */ }
+        }
     }
 }

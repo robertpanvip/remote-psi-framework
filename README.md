@@ -16,9 +16,9 @@
 | [04-Snapshot生命周期设计.md](docs/04-Snapshot生命周期设计.md) | 状态机、租约、异常恢复、不可变性 |
 | [05-Kotlin-PSI适配设计.md](docs/05-Kotlin-PSI适配设计.md) | Light PSI 路线、类结构、方法清单、兼容性边界 |
 | [06-Windows共享内存原型.md](docs/06-Windows共享内存原型.md) | Windows 设计（⚠️ 环境受限未实测） |
-| [07-风险清单.md](docs/07-风险清单.md) | 34 项风险，标注等级/状态/缓解 |
+| [07-风险清单.md](docs/07-风险清单.md) | 35 项风险，标注等级/状态/缓解 |
 | [08-性能与验证数据.md](docs/08-性能与验证数据.md) | 真实跨进程测试与性能数据（含 §5.12 PSI 查询 Benchmark 与 NodeRecord 协议扩展决策） |
-| [11-SharedMemoryCore.md](docs/11-SharedMemoryCore.md) | Phase 10 共享内存 arena：多代 slot + 原子发布协议（Linux 原型，17 项验证） |
+| [11-SharedMemoryCore.md](docs/11-SharedMemoryCore.md) | Phase 10 共享内存 arena：多代 slot + 原子发布 + reader pin + Session 接入（Linux，17 项验证） |
 | [09-分阶段实施计划.md](docs/09-分阶段实施计划.md) | Phase 1-8 计划与当前进度（Phase 1-7 完成，Phase 8 部分完成） |
 | [10-PSI完整集成边界.md](docs/10-PSI完整集成边界.md) | 方案 A 完整 PSI 集成范围、已实现 EP、不支持清单（折叠/ASTNode/stub 等） |
 
@@ -52,11 +52,11 @@ intellij-adapter/    Remote PSI 适配层（Phase 3-7 + R21 + 整改完成）
   src/main/resources/META-INF/plugin.xml  fileTypeFactory + lang.fileViewProviderFactory + gotoDeclarationHandler（R21）
   src/test/java/.../psi/  PsiAdaptersTest(21断言) + TestPsiManager + RemotePsiPlatformTest + DocumentWriteTest + VfsPluginTest + Phase8ConcurrencyTest
                           + RemotePsiSessionConsistencyTest(一致性 A–I) + RuntimeSpiTest(SPI 加载/乱序/崩溃/生命周期)
-                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (68 tests)
+                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (71 tests)
   src/main/java/.../psi/ProbeAstNode.java  影子 ASTNode 原型（只读，树结构直读 ABI，修改一律拒绝）
   build_and_test.sh         Phase 3 真实 SDK 编译 + 21 断言一键脚本
   run_platform_test.sh      真实插件加载 + PlatformTestCase 一键脚本(OK 14 tests)
-  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 68 tests）
+  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 71 tests）
 integration/         跨进程集成测试（真实双进程）
   run_integration.sh         一键测试（Phase 1 + Phase 2）
   run_phase5.sh              Phase 5 生命周期一键测试（Go server + Java client，24 断言）
@@ -86,7 +86,7 @@ cd intellij-adapter && bash build_and_test.sh    # 21 passed, 0 failed
 
 # Phase 4/5/7/R21/Phase8 平台层：真实 IntelliJ Platform 插件加载 + 集成测试（非 mock）
 # 版本基线：IntelliJ IDEA 2026.2 (build 262) + JDK 25（plugin.xml since-build=262，仅支持 2026.2+）
-cd intellij-adapter && bash run_platform_test_262.sh  # OK (68 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条)
+cd intellij-adapter && bash run_platform_test_262.sh  # OK (71 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Shm transport 换代/ABA/不可变性 3 项)
 # 历史：run_platform_test.sh 为 2023.3 (233) 版本，自基线切换后仅作参考（233 无法再安装 since-build=262 的插件）
 
 # Phase 5：Snapshot 版本与生命周期（Go lifecycleserver + Java client 两独立进程）
@@ -117,7 +117,7 @@ python3 integration/verify_shm.py                # 17/17 checks passed（docs/11
 python3 integration/verify_stability.py          # 19 passed, 0 failed（需先构建 documentserver 二进制）
 ```
 
-预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (56 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`、稳定性 `19 passed, 0 failed`。
+预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (71 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`、稳定性 `19 passed, 0 failed`。
 
 ## ⚠️ 环境偏差（如实披露）
 

@@ -26,7 +26,7 @@
 │   56 publishEpoch       每次发布 +1（原子写）
 │   64 serverPid
 │   72 heartbeatUnixMs
-├── slots[i]              slotHeader(64B: epoch/snapshotID/dataSize/reserved)
+├── slots[i]              slotHeader(64B: epoch/snapshotID/dataSize/refCount@24)
 │                         + Snapshot v2 原始二进制 (dataSize)
 ```
 
@@ -54,8 +54,28 @@ direct ByteBuffer 的 int 坐标单位是**字节**（不是元素索引）；`g
   Windows 上被映射文件无法删除）。
 - **崩溃**：arena 残留（SIGKILL 不可能执行清理）；验证脚本按"server 管理方负责
   回收"的契约清理。epoch 单调 + snapshotId 复核保证残留 arena 上不会误读旧代。
-- **slot 回收**：轮转复用（i % slotCount），epoch 区分同一 slot 的先后代；
-  引用计数式旧代回收留待第二阶段与命令环一起设计。
+- **slot 回收（reader pin / 引用计数）**：slotHeader@24 是跨进程原子 refCount。
+  Java 打开 slot 时 `getAndAdd(+1)`，Reader `close()` 钩子中 `getAndAdd(-1)`；
+  Go 发布前从 preferred slot 起扫描，只选 refCount==0 的 slot，全部被 pin 时
+  **等待释放而非覆写**。这是实测驱动的修复：早期版本轮转覆写导致旧代 Reader
+  的 mmap 文本从 `gen32` 静默变成 `gen40`——共享内存场景最危险的静默数据损坏。
+  平台测试 `testOldGenerationMappingIsImmutableAcrossSlotReuse` 连续 8 次换代
+  后断言旧代内容不变，防回归。
+
+## 4.1 与 RemotePsiSession 的集成（第二阶段第 ① 步）
+
+- **SnapshotSource 抽象**：`dev.remotepsi.runtime.SnapshotSource` 把"快照从哪来"
+  与状态机解耦；`RuntimeSupport.FileSnapshotSource`（文件）与
+  `dev.remotepsi.shm.ShmSnapshotSource`（arena slot）双实现。
+  `RemotePsiSession.bindInitial/onSnapshotReady` 与 `RuntimeParseBridge` 均接受
+  Source；原 Path 签名保留为委托，旧测试零改动。
+- **ShmRemoteRuntime**：`RemoteRuntime` 的 arena transport 实现，Loader id
+  `shm-arena`（配置 `arenaPath`）；`openDocument` 等首次发布，`requestSnapshot`
+  等 epoch 前进后返回新 Source，身份校验（docId/dv/snapshotId）与过期丢弃
+  完全复用 Session 状态机。
+- **边界**：`updateDocument`（文本写回）明确抛 UnsupportedOperationException——
+  命令通道（SPSC ring）尚未实现；arena 为单文档；`fullText` 参数不参与发布
+  （权威文本由 server 侧决定）。
 
 ## 5. 验证（`integration/verify_shm.py`，17 项全绿）
 
@@ -65,21 +85,23 @@ direct ByteBuffer 的 int 坐标单位是**字节**（不是元素索引）；`g
 | 2 高频竞态 | 100 代 @5ms 轮转 4 slot，Java 持续 openActive 零 InvalidSnapshotException；snapshotId 单调不回退 |
 | 3 崩溃恢复 | server 发布 3 代后 SIGKILL（无 unlink）→ Java attach 读最后已发布代，内容与 expect 一致 |
 | 4 孤儿清理 | 崩溃残留 arena 可被管理方回收；正常退出自动 unlink |
+| 5 旧代不可变性（平台测试） | 旧 Reader pin 住 slot，连续 8 次换代后旧代 snapshotId/文本完全不变 |
 
 ## 6. 当前边界（诚实标注）
 
 - **Linux-only**：Windows 需内存映射文件方案（不能删打开中的文件 → arena
   预留 + `DELETE_ON_CLOSE`），未实现未验证。
-- **观察原型**：Java 读端尚未接入 `RemotePsiSession` 换代框架；当前是独立
-  transport demo，文件路径 transport 仍是默认。
-- **命令通道未实现**：语义操作仍走 TCP；ring buffer 是第二阶段。
+- **命令通道未实现**：语义操作仍走 TCP；`updateDocument` 在 shm runtime 中
+  明确失败；SPSC ring 是下一阶段。
+- **pin 泄漏风险（R37）**：旧 PSI 长期不释放 → 对应 slot 被永久 pin；
+  64 slot 耗尽后 server 等待（不静默覆写）。旧代显式释放（租约回收）
+  机制需要在命令通道阶段补齐。
 - **MSYNC 落盘**：shm 场景 fsync 语义上近似无用（掉电共享内存不持久），
   当前保留 msync 是为了复用崩溃测试的确定性；第二阶段评估去掉。
 
-## 7. 第二阶段计划
+## 7. 下一阶段计划
 
-1. Java 读端接入 `RemotePsiSession`（`RemoteRuntime` SPI 增加 shm transport）
-2. SPSC Command Ring（Java→Go 命令 / Go→Java 结果），复用现有预注册命令契约，
-   顺带解决 R33（语义 RPC 无超时）
-3. 多代 slot 引用计数回收 + Windows 方案
-4. 平台测试回归（真实 IDEA 2026.2）
+1. SPSC Command Ring（Java→Go 命令 / Go→Java 结果），复用现有预注册命令契约，
+   顺带解决 R33（语义 RPC 无超时）；`updateDocument` 走命令通道
+2. 旧代显式释放与 pin 回收（R37），避免长期运行 slot 耗尽
+3. Windows 内存映射文件方案（arena 预留 + `DELETE_ON_CLOSE`）

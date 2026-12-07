@@ -77,7 +77,7 @@ def compare_gens(name_prefix, java_gens, expect):
           f"java={jids} expect={eids}")
     for g, e in zip(java_gens, expect):
         ok = (g["version"] == str(e["version"])
-              and g["docId"] == str(e["snapshotId"] and 9300)  # docId 固定 9300
+              and g["docId"] == "9300"
               and int(g["nodes"]) == e["nodeCount"]
               and int(g["sourceUtf16"]) == e["sourceUtf16Length"]
               and g["sessionId"] == "1")

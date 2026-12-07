@@ -69,7 +69,7 @@ PsiViewer 原生树、语法感知增量重解析）时，才考虑自建 `ASTNo
 
 静态反汇编（javap checkcast/instanceof 扫描）+ 真实平台动态探测
 （`AstNodeContractTest`，`ProbeAstNode`：不继承任何平台内部类的只读 ASTNode 实现，
-树结构直读 ABI）。测试 22 条契约全部固化，平台回归 **OK (68 tests)**。
+树结构直读 ABI）。测试 22 条契约全部固化，平台回归 **OK (71 tests)**。
 
 ### 6.1 兼容（外部 ASTNode 实现可用，零 IPC）
 

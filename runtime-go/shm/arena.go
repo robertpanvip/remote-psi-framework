@@ -48,7 +48,13 @@ const (
 	maxMapped = 1 << 30
 )
 
-// GlobalHeader 的固定布局偏移（与 docs/11 及 Java 侧保持一致）。
+// slotHeader 字段偏移。
+const (
+	slotOffEpoch     = 0
+	slotOffSnapshotID = 8
+	slotOffDataSize  = 16
+	slotOffRefCount  = 24 // Java 读者原子 pin/unpin；非零 slot 禁止复用（防覆写旧代 mmap）
+)
 const (
 	offMagic           = 0
 	offProtocolVersion = 8
@@ -114,34 +120,48 @@ func CreateArena(path string, slotCount int, maxSnapshotBytes int) (*Writer, err
 }
 
 // Publish 把一份 Snapshot v2 二进制写入 slot 并原子发布。
-// 轮转策略由调用方决定（demo 用 i%slotCount）。
-func (w *Writer) Publish(slotIndex uint64, snapshotID uint64, snap []byte) error {
+//
+// 轮转策略由调用方给出 preferred slot；本方法从 preferred 起扫描，
+// 只选择 refCount==0 的 slot（Java 读者 pin 住的 slot 绝不覆写——
+// 否则旧 Reader 的 mmap 内容会被静默篡改）。全部 slot 被 pin 时明确失败。
+func (w *Writer) Publish(preferred uint64, snapshotID uint64, snap []byte) (uint64, error) {
 	n := binary.LittleEndian.Uint64(w.data[offSlotCount:])
-	if slotIndex >= n {
-		return fmt.Errorf("slot %d out of range (count=%d)", slotIndex, n)
-	}
 	if uint64(len(snap)) > w.slotCap {
-		return fmt.Errorf("snapshot %d bytes exceeds slot capacity %d", len(snap), w.slotCap)
+		return 0, fmt.Errorf("snapshot %d bytes exceeds slot capacity %d", len(snap), w.slotCap)
 	}
 	stride := binary.LittleEndian.Uint64(w.data[offSlotStride:])
 	dataOff := binary.LittleEndian.Uint64(w.data[offDataOffset:])
-	base := dataOff + slotIndex*stride
+
+	var base uint64
+	found := false
+	for k := uint64(0); k < n; k++ {
+		i := (preferred + k) % n
+		b := dataOff + i*stride
+		if atomic.LoadUint64((*uint64)(unsafe.Pointer(&w.data[b+slotOffRefCount]))) == 0 {
+			base, found = b, true
+			preferred = i
+			break
+		}
+	}
+	if !found {
+		return 0, fmt.Errorf("all %d slots pinned by readers; cannot publish snapshot %d", n, snapshotID)
+	}
 
 	// 1. 写 slot 数据与 header（此刻对读者还不可见：activeSlot 未指向这里）
 	w.nextEpoch++
 	slotEpoch := w.nextEpoch
 	copy(w.data[base+SlotHeaderSize:], snap)
-	putU64(w.data[base:base+8], 0, slotEpoch)
-	putU64(w.data[base:base+8], 8, snapshotID)
-	putU64(w.data[base:base+8], 16, uint64(len(snap)))
-	putU64(w.data[base:base+8], 24, 0) // reserved
+	putU64(w.data[base:base+8], slotOffEpoch, slotEpoch)
+	putU64(w.data[base:base+8], slotOffSnapshotID, snapshotID)
+	putU64(w.data[base:base+8], slotOffDataSize, uint64(len(snap)))
+	// refCount 保持 0（只有读者改它；Go 发布只在确认 0 后使用此 slot）
 	if err := msync(w.data); err != nil {
-		return err
+		return 0, err
 	}
 	// 2. 原子发布：先 epoch 再 activeSlot（发布序），读者 load-acquire 校验
 	atomic.StoreUint64((*uint64)(unsafe.Pointer(&w.data[offPublishEpoch])), slotEpoch)
-	atomic.StoreUint64((*uint64)(unsafe.Pointer(&w.data[offActiveSlot])), slotIndex)
-	return nil
+	atomic.StoreUint64((*uint64)(unsafe.Pointer(&w.data[offActiveSlot])), preferred)
+	return preferred, nil
 }
 
 // Heartbeat 更新心跳时间戳（读方据此判断 server 是否存活）。
