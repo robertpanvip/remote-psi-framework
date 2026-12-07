@@ -1,0 +1,6 @@
+===== compile bench =====
+===== run IDEA bench =====
+[BENCH] IDEA full lines=10: 8.9 us/op (20000 iters, best of 5)
+[BENCH] IDEA full lines=100: 75.2 us/op (5000 iters, best of 5)
+[BENCH] IDEA full lines=1000: 750.0 us/op (1000 iters, best of 5)
+OK (1 test)

@@ -1,0 +1,24 @@
+goos: linux
+goarch: amd64
+pkg: remote-psi/runtime-go/simplelang
+cpu: AMD EPYC 9K65 192-Core Processor               
+BenchmarkFullParse/lines=10         	  277387	      4009 ns/op	    6800 B/op	      83 allocs/op
+BenchmarkFullParse/lines=10         	  299686	      3979 ns/op	    6800 B/op	      83 allocs/op
+BenchmarkFullParse/lines=10         	  289570	      4036 ns/op	    6800 B/op	      83 allocs/op
+BenchmarkFullParse/lines=100        	   31419	     37939 ns/op	   87536 B/op	     721 allocs/op
+BenchmarkFullParse/lines=100        	   31291	     38360 ns/op	   87536 B/op	     721 allocs/op
+BenchmarkFullParse/lines=100        	   31186	     38278 ns/op	   87536 B/op	     721 allocs/op
+BenchmarkFullParse/lines=1000       	    3050	    381547 ns/op	  776656 B/op	    7029 allocs/op
+BenchmarkFullParse/lines=1000       	    3115	    378358 ns/op	  776656 B/op	    7029 allocs/op
+BenchmarkFullParse/lines=1000       	    3103	    376995 ns/op	  776656 B/op	    7029 allocs/op
+BenchmarkLexOnly/lines=10           	  768052	      1396 ns/op	    3024 B/op	       6 allocs/op
+BenchmarkLexOnly/lines=10           	  822056	      1394 ns/op	    3024 B/op	       6 allocs/op
+BenchmarkLexOnly/lines=10           	  821564	      1376 ns/op	    3024 B/op	       6 allocs/op
+BenchmarkLexOnly/lines=100          	   88789	     13465 ns/op	   49104 B/op	      10 allocs/op
+BenchmarkLexOnly/lines=100          	   89601	     13472 ns/op	   49104 B/op	      10 allocs/op
+BenchmarkLexOnly/lines=100          	   89508	     13643 ns/op	   49104 B/op	      10 allocs/op
+BenchmarkLexOnly/lines=1000         	    8892	    136322 ns/op	  393168 B/op	      14 allocs/op
+BenchmarkLexOnly/lines=1000         	    8930	    136988 ns/op	  393168 B/op	      14 allocs/op
+BenchmarkLexOnly/lines=1000         	    8898	    135412 ns/op	  393168 B/op	      14 allocs/op
+PASS
+ok  	remote-psi/runtime-go/simplelang	23.119s

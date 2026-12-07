@@ -1,0 +1,35 @@
+=== SRC "foo=bar" ===
+TREE: (SIMPLE_FILE [0,7) "foo=bar" (PROPERTY [0,7) "foo=bar" (KEY [0,3) "foo") (SEPARATOR [3,4) "=") (VALUE [4,7) "bar")))
+TOKENS:
+KEY[0,3) "foo"
+SEPARATOR[3,4) "="
+VALUE[4,7) "bar"
+=== SRC "foo=bar\n# comment\nkey: value" ===
+TREE: (SIMPLE_FILE [0,28) "foo=bar\n# comment\nkey: value" (PROPERTY [0,7) "foo=bar" (KEY [0,3) "foo") (SEPARATOR [3,4) "=") (VALUE [4,7) "bar")) (WHITE_SPACE [7,8) "\n") (COMMENT [8,17) "# comment") (WHITE_SPACE [17,18) "\n") (PROPERTY [18,28) "key: value" (KEY [18,21) "key") (SEPARATOR [21,22) ":") (WHITE_SPACE [22,23) " ") (VALUE [23,28) "value")))
+TOKENS:
+KEY[0,3) "foo"
+SEPARATOR[3,4) "="
+VALUE[4,7) "bar"
+WHITE_SPACE[7,8) "\n"
+COMMENT[8,17) "# comment"
+WHITE_SPACE[17,18) "\n"
+KEY[18,21) "key"
+SEPARATOR[21,22) ":"
+WHITE_SPACE[22,23) " "
+VALUE[23,28) "value"
+=== SRC "standalone" ===
+TREE: (SIMPLE_FILE [0,10) "standalone" (PROPERTY [0,10) "standalone" (KEY [0,10) "standalone")))
+TOKENS:
+KEY[0,10) "standalone"
+=== SRC "my\\ key=value" ===
+TREE: (SIMPLE_FILE [0,13) "my\\ key=value" (PROPERTY [0,13) "my\\ key=value" (KEY [0,7) "my\\ key") (SEPARATOR [7,8) "=") (VALUE [8,13) "value")))
+TOKENS:
+KEY[0,7) "my\\ key"
+SEPARATOR[7,8) "="
+VALUE[8,13) "value"
+=== SRC "中文=😀" ===
+TREE: (SIMPLE_FILE [0,5) "中文=😀" (PROPERTY [0,5) "中文=😀" (KEY [0,2) "中文") (SEPARATOR [2,3) "=") (VALUE [3,5) "😀")))
+TOKENS:
+KEY[0,2) "中文"
+SEPARATOR[2,3) "="
+VALUE[3,5) "😀"

@@ -114,14 +114,19 @@ if ! "$JDK/bin/javac" -cp "$CP" -d "$OUT" \
   cat "$OUT/compile-main.log"; echo "[error] 适配层编译失败"; exit 3
 fi
 if ! "$JDK/bin/javac" -cp "$CP:$OUT" -d "$OUT/test" \
-  "$HERE"/src/test/java/dev/remotepsi/psi/*.java >"$OUT/compile-test.log" 2>&1; then
+  "$HERE"/src/test/java/dev/remotepsi/psi/*.java \
+  "$HERE"/src/test/java/org/intellij/sdk/language/*.java \
+  "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java >"$OUT/compile-test.log" 2>&1; then
   cat "$OUT/compile-test.log"; echo "[error] 测试编译失败"; exit 3
 fi
+# Phase 12：生成 Go 移植版 dump 基线，供 SimpleParsingDumpTest 逐字节对照 IDEA 原生 PSI
+(cd "$ROOT/runtime-go" && go build -o "$ART/simpledump" ./cmd/simpledump)
+"$ART/simpledump" "$ART/go-dump.txt"
 echo "main classes: $(find "$OUT" -name '*.class' | wc -l), test classes: $(find "$OUT/test" -name '*.class' | wc -l)"
 
 echo "===== [3/4] 打 JAR + 插件描述符 ====="
 (cd "$OUT" && "$JDK/bin/jar" cf remotepsi-adapter.jar dev)
-(cd "$OUT/test" && "$JDK/bin/jar" cf remotepsi-tests.jar dev)
+(cd "$OUT/test" && "$JDK/bin/jar" cf remotepsi-tests.jar dev org)
 # 2026.2：把插件装入 bundled plugins 目录（idea.home.path/plugins），
 # 自定义 idea.plugins.path 会屏蔽 bundled 插件扫描导致依赖链断裂
 PLUGIN_BUNDLED="$SDK/plugins/remotepsi-runtime/lib"
@@ -165,6 +170,8 @@ JAVA_OPTS+=(
   -Dremote.psi.phase8.snapshots="$PHASE8_SNAPS"
   -Dremote.psi.shm.arena="$SHM_ARENA"
   -Dremote.psi.shm.cmd.arena="$SHM_CMD_ARENA"
+  -Drpsi.idea.dump.out="$ART/idea-dump.txt"
+  -Drpsi.go.dump.out="$ART/go-dump.txt"
 )
 # 用 @argfile 传递超长 classpath（jar 数 > 500 时命令行超限）
 ARGFILE="$OUT/java-args.txt"
@@ -183,5 +190,14 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.RemoteWriteOpTest \
   dev.remotepsi.psi.ProjectedIndexPlatformTest \
   dev.remotepsi.psi.ShmTransportTest \
-  dev.remotepsi.reader.SnapshotValidatorTest
+  dev.remotepsi.reader.SnapshotValidatorTest \
+  org.intellij.sdk.language.SimpleParsingDumpTest
+
+echo "===== [5/5] 移植正确性对照：Go dump vs IDEA 原生 PSI dump ====="
+if diff -u "$ART/go-dump.txt" "$ART/idea-dump.txt" > "$ART/parity.diff" 2>&1; then
+  echo "[PARITY] OK — Go 移植版与 IDEA 原生 PSI dump 逐字节一致"
+else
+  echo "[PARITY] FAIL — 差异如下："; cat "$ART/parity.diff"
+  echo "[error] Go 移植版与 IDEA 原生 PSI 不一致"; exit 4
+fi
 echo "===== 完成 ====="

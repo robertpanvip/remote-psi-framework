@@ -188,3 +188,17 @@ overlay"、非"同步等待换代"），理由：Go 持有权威文本/AST，保
   仍可查）；`ProjectedIndexPlatformTest` 5 项；`semantic/project_test.go` 5 项；平台回归 OK (92 tests)。
 - **轻量树可用 ≠ 平台索引可做**：Phase 9 第三阶段的 `getLighterAST()` 与本节投影索引
   都不改变 §3 不支持清单的边界——平台原生 stub/index 对象仍不做。
+
+### 6.9 IDEA 原生 PSI 小语言对照基准（Phase 12，20261208）
+
+用户要求「找一门用 IDEA 实现的语言 PSI 移植到 Go 并与原生比速度和正确性」。已完成，
+详见 `docs/11-IDEA-PSI-对照基准.md` 与 `docs/idea-psi-benchmark/`。要点：
+
+- **选型**：JetBrains 官方 Simple Language（`.properties` 小语言，官方完整 Java PSI 实现；
+  无官方 Kotlin 版）。这回答了 §6 反复出现的「PSI 边界能否量化」——用一个真实 IDEA PSI
+  实现作 ground truth，而非自造断言。
+- **正确性**：Go 移植版（`runtime-go/simplelang`）与官方 lexer/parser 在真实 IDEA 平台
+  构建的 ASTNode 树 dump 逐字节一致（5 用例）；对照过程发现并修正 3 个语义 bug +
+  1 个 O(n²) 性能 bug。这不扩大 §3 不支持清单——它是**验证手段**，不是新的 PSI 能力。
+- **速度**：纯解析 Go 快约 2×（小语言、无 IPC 口径）。**不得外推**到 Remote PSI 端到端
+  （IPC+换代主导）或真实语言；边界见 docs/11 §4.1、R42。
