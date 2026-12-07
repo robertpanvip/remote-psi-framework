@@ -1,0 +1,39 @@
+goos: linux
+goarch: amd64
+pkg: github.com/microsoft/typescript-go/internal/api
+cpu: AMD EPYC 9K65 192-Core Processor               
+BenchmarkColdStartInProcess       	      26	  43328191 ns/op
+BenchmarkColdStartInProcess       	      27	  44639804 ns/op
+BenchmarkColdStartInProcess       	      28	  44876441 ns/op
+BenchmarkTypedDiagnostics         	  436580	      2868 ns/op
+BenchmarkTypedDiagnostics         	  477049	      2916 ns/op
+BenchmarkTypedDiagnostics         	  483232	      2917 ns/op
+BenchmarkTypedCompletion          	   10000	    114828 ns/op
+BenchmarkTypedCompletion          	   10000	    112687 ns/op
+BenchmarkTypedCompletion          	   10694	    112513 ns/op
+BenchmarkHandleRequestDiagnostics 	  285192	      3717 ns/op
+BenchmarkHandleRequestDiagnostics 	  364282	      3640 ns/op
+BenchmarkHandleRequestDiagnostics 	  377313	      3630 ns/op
+BenchmarkParseOnly                	  181524	      6424 ns/op
+BenchmarkParseOnly                	  171172	      6971 ns/op
+BenchmarkParseOnly                	  181083	      6703 ns/op
+PASS
+ok  	github.com/microsoft/typescript-go/internal/api	22.529s
+
+=== 追加测量（同环境 Go1.26.11, AMD EPYC 9K65, -cpu=1, 20261207）===
+BenchmarkInvalidateAndDiagnose     10000    100624 ns/op
+BenchmarkInvalidateAndDiagnose     12624     95112 ns/op
+BenchmarkInvalidateAndDiagnose     12482     94721 ns/op
+BenchmarkLargeFileDiagnose          4898    103170 ns/op   (约1万行, InvalidateAll)
+BenchmarkLargeFileDiagnose          6128     96404 ns/op
+BenchmarkLargeFileDiagnose          6078     97189 ns/op
+BenchmarkLargeFileParseOnly           46  12534489 ns/op   (约1万行, 纯 parser 真解析)
+BenchmarkLargeFileParseOnly           43  12541998 ns/op
+BenchmarkLargeFileParseOnly           42  12693173 ns/op
+
+=== 同期 LSP 桥接端到端 (integration/run_tsgo.sh, 20/20) ===
+openDocument = 40.75 ms
+diagnostics prefetch = 9.14 ms, cache read = 0.03 ms
+resolve prefetch = 5.35 ms, cache read = 0.03 ms
+rename via tsgo = 36.10 ms
+completion prefetch = 6.21 ms, cache read = 0.04 ms
