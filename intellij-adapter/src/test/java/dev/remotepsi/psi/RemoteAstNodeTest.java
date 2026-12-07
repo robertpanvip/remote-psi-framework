@@ -187,4 +187,56 @@ public class RemoteAstNodeTest extends BasePlatformTestCase {
             java.nio.file.Files.deleteIfExists(path);
         }
     }
+
+    /** 7. LighterAST 补全：getLighterAST() 不再返回 null，轻量树结构直读 Snapshot（Phase 9 第三阶段）。 */
+    @Test
+    public void testLighterAstBackedBySnapshot() {
+        FileASTNode shadow = remoteFile.getRemoteFileNode();
+        assertNotNull("shadow FileASTNode", shadow);
+        com.intellij.lang.LighterAST lighter = shadow.getLighterAST();
+        assertNotNull("getLighterAST() no longer null", lighter);
+
+        com.intellij.lang.LighterASTNode root = lighter.getRoot();
+        assertNotNull("lighter root", root);
+        assertEquals("lighter root offset = ABI root offset",
+                reader.root().startUtf16(), root.getStartOffset());
+        assertEquals("lighter root end = ABI root end",
+                reader.root().endUtf16(), root.getEndOffset());
+
+        List<com.intellij.lang.LighterASTNode> kids = lighter.getChildren(root);
+        assertFalse("lighter root has children", kids.isEmpty());
+        com.intellij.lang.LighterASTNode kid = kids.get(0);
+        assertSame("lighter getParent roundtrips", root, lighter.getParent(kid));
+        assertTrue("lighter child is LighterASTTokenNode",
+                kid instanceof com.intellij.lang.LighterASTTokenNode);
+        assertEquals("lighter child text from Snapshot",
+                reader.textOf(reader.children(reader.root().index()).get(0)),
+                ((com.intellij.lang.LighterASTTokenNode) kid).getText().toString());
+
+        // 同一文件的轻量树复用同一实例（volatile 缓存）。
+        assertSame("lighter AST cached per file node", lighter, shadow.getLighterAST());
+        pass("LighterAST backed by Snapshot (root/parent/children + non-null)");
+    }
+
+    /** 8. findChildByType 的 anchor 语义：从 anchor 之后开始找（之前被简化忽略）。 */
+    @Test
+    public void testFindChildByTypeAnchorSemantics() {
+        // snapshot-5001: idx2 (PARAM_LIST) 有两个同类型 type=4 的孩子 idx3/idx4。
+        SnapshotReader.NodeView paramList = reader.nodeAt(2);
+        ASTNode plNode = factory.getAstNode(paramList);
+        List<ASTNode> kids = List.of(plNode.getChildren(null));
+        assertEquals("param list has two children", 2, kids.size());
+        ASTNode first = kids.get(0), second = kids.get(1);
+        com.intellij.psi.tree.IElementType t = first.getElementType();
+        assertEquals("both children share type", t, second.getElementType());
+
+        // anchor = 第一个孩子：只能命中它之后的第二个，绝不返回 anchor 自己。
+        ASTNode afterAnchor = plNode.findChildByType(t, first);
+        assertSame("anchor-exclusive search returns the later sibling", second, afterAnchor);
+        // anchor = 第二个（最后一个）：之后再无同类型 → null。
+        assertNull("no match after last anchor", plNode.findChildByType(t, second));
+        // anchor = null：从头找，命中第一个。
+        assertSame("null anchor searches from head", first, plNode.findChildByType(t, null));
+        pass("findChildByType anchor semantics (exclusive from anchor, null from head)");
+    }
 }

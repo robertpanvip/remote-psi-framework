@@ -128,7 +128,17 @@ public class RemoteAstNode implements ASTNode {
 
     @Override
     public @Nullable ASTNode findChildByType(@NotNull IElementType t, @Nullable ASTNode anchor) {
-        return findChildByType(t); // anchor 语义属编辑场景，只读实现忽略
+        // anchor 语义：从 anchor 之后开始找（anchor 为 null 则从头）。
+        // 这是只读导航语义，不应简化为忽略 anchor。
+        boolean afterAnchor = anchor == null;
+        for (ASTNode kid : getChildren(null)) {
+            if (!afterAnchor) {
+                if (kid == anchor) afterAnchor = true;
+                continue;
+            }
+            if (kid.getElementType() == t) return kid;
+        }
+        return null;
     }
 
     @Override
@@ -141,7 +151,15 @@ public class RemoteAstNode implements ASTNode {
 
     @Override
     public @Nullable ASTNode findChildByType(@NotNull TokenSet types, @Nullable ASTNode anchor) {
-        return findChildByType(types);
+        boolean afterAnchor = anchor == null;
+        for (ASTNode kid : getChildren(null)) {
+            if (!afterAnchor) {
+                if (kid == anchor) afterAnchor = true;
+                continue;
+            }
+            if (types.contains(kid.getElementType())) return kid;
+        }
+        return null;
     }
 
     @Override

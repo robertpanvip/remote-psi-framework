@@ -116,4 +116,16 @@ PsiViewer 原生树、语法感知增量重解析）时，才考虑自建 `ASTNo
 - **折叠 EP**：`RemoteFoldingBuilder extends FoldingBuilderEx`。关键机制：`LanguageFolding.collectFoldRegions` 反汇编确认 `instanceof FoldingBuilderEx` 分支**优先**，直接传 `PsiElement`，**不调用 `getNode()`**——所以 `getNode()=null` 下折叠仍能工作。注册 `<lang.foldingBuilder language="RemotePSI">`。
 - **验证**：`RemoteAstNodeTest` 6 项（节点映射/缓存身份/换代作废/只读拒绝/折叠描述符/VFS 智能指针）+ `PsiFeaturesTest` 折叠 EP 断言翻转（"未注册"→"已注册"，验证强度不变）。平台回归 **OK (78 tests)**。
 - **架构决策变更说明**：`PsiFeaturesTest` 旧断言 `assertFalse(foldingBuilder 未注册)` 反映 Phase 9 之前的"方案 A 不注册"决策；本阶段契约矩阵已推翻该决策（docs/10 §6.1），故断言翻转为 `assertTrue(已注册)`。这是需求演进导致的决策更新，非"为通过实现而弱化测试"。
-- **剩余边界**：`getLighterAST()=null`（stub/lighter 树不支持）；§6.2 的 SharedImplUtil/TreeUtil.findFirstLeaf 空视图仍成立，影子节点不得依赖。
+### 6.6 第三阶段：轻量树补全（20261207）
+
+- `getLighterAST()` 不再返回 null：`RemoteLighterAST extends LighterAST` 从 Snapshot
+  node table 只读映射出 `getRoot/getParent/getChildren`，节点 `RemoteLighterAstNode`
+  实现 `LighterASTTokenNode`（叶子/非叶由 `FLAG_LEAF` 判定），按 nodeId 身份一致、换
+  Snapshot 随文件节点作废。依赖轻量树的平台入口首次有可用视图。
+- `RemoteAstNode.findChildByType(type,anchor)` / `(TokenSet,anchor)` 补回 anchor 语义
+  （从 anchor 之后查找，anchor=null 从头），此前被简化忽略。
+- 测试 `RemoteAstNodeTest` 新增 2 项（LighterAST 结构/非 null、anchor 语义），平台 OK(80 tests)。
+  **注意**：轻量树 API 可用 ≠ 本地 stub index 可做（§3 不支持清单不变，索引仍在 Go 侧）。
+
+- **剩余边界**：§6.2 的 SharedImplUtil/TreeUtil.findFirstLeaf 空视图仍成立（平台
+  instanceof 防御，外部 ASTNode 实现无法规避）；本地 stub index/跨文件索引不做。

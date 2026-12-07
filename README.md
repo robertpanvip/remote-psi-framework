@@ -52,13 +52,13 @@ intellij-adapter/    Remote PSI 适配层（Phase 3-7 + R21 + 整改完成）
   src/main/resources/META-INF/plugin.xml  fileTypeFactory + lang.fileViewProviderFactory + gotoDeclarationHandler（R21）
   src/test/java/.../psi/  PsiAdaptersTest(21断言) + TestPsiManager + RemotePsiPlatformTest + DocumentWriteTest + VfsPluginTest + Phase8ConcurrencyTest
                           + RemotePsiSessionConsistencyTest(一致性 A–I) + RuntimeSpiTest(SPI 加载/乱序/崩溃/生命周期)
-                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (78 tests)
+                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (80 tests)
   src/main/java/.../psi/ProbeAstNode.java  影子 ASTNode 原型（契约核对用）
   src/main/java/.../psi/RemoteAstNode.java  正式影子 ASTNode（节点级 PSI 映射 + 换代作废）
   src/main/java/.../psi/RemoteFoldingBuilder.java  代码折叠 EP（FoldingBuilderEx + 影子 ASTNode）
   build_and_test.sh         Phase 3 真实 SDK 编译 + 21 断言一键脚本
   run_platform_test.sh      真实插件加载 + PlatformTestCase 一键脚本(OK 14 tests)
-  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 78 tests）
+  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 80 tests）
 integration/         跨进程集成测试（真实双进程）
   run_integration.sh         一键测试（Phase 1 + Phase 2）
   run_phase5.sh              Phase 5 生命周期一键测试（Go server + Java client，24 断言）
@@ -89,7 +89,7 @@ cd intellij-adapter && bash build_and_test.sh    # 21 passed, 0 failed
 
 # Phase 4/5/7/R21/Phase8 平台层：真实 IntelliJ Platform 插件加载 + 集成测试（非 mock）
 # 版本基线：IntelliJ IDEA 2026.2 (build 262) + JDK 25（plugin.xml since-build=262，仅支持 2026.2+）
-cd intellij-adapter && bash run_platform_test_262.sh  # OK (78 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Phase 9 影子 ASTNode/折叠端到端 6 项 + Shm transport 换代/ABA/不可变性 3 项 + SPSC 命令环 updateDocument 1 项)
+cd intellij-adapter && bash run_platform_test_262.sh  # OK (80 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Phase 9 影子 ASTNode/折叠/LighterAST 端到端 8 项 + Shm transport 换代/ABA/不可变性 3 项 + SPSC 命令环 updateDocument 1 项)
 # 历史：run_platform_test.sh 为 2023.3 (233) 版本，自基线切换后仅作参考（233 无法再安装 since-build=262 的插件）
 
 # Phase 5：Snapshot 版本与生命周期（Go lifecycleserver + Java client 两独立进程）
@@ -121,7 +121,7 @@ python3 integration/verify_shm_cmd.py            # 15/15 PASS（命令环 + R33 
 python3 integration/verify_stability.py          # 19 passed, 0 failed（需先构建 documentserver 二进制）
 ```
 
-预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (78 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`、稳定性 `19 passed, 0 failed`。
+预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (80 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`、稳定性 `19 passed, 0 failed`。
 
 ## ⚠️ 环境偏差（如实披露）
 
@@ -156,7 +156,7 @@ python3 integration/verify_stability.py          # 19 passed, 0 failed（需先�
 
 ## 🔜 下一步
 
-19. **SPSC 命令环通过（Phase 10 第二阶段②）**：arena 尾部追加无锁 SPSC 字节环（Java 写请求 / Go 读执行 / Go 写结果），payload 复用 documentserver line-JSON 契约（零新协议）；`CHANGE_DOCUMENT` 走共享内存发编辑→Go 应用 UTF-16 edits→重解析→原子发布新代→descriptor 从新 epoch 构造，`updateDocument` 不再失败；`ShmCommandChannel.call` 带 deadline 修复 R33（SIGSTOP server 后 800ms 超时、SIGCONT 恢复实测）。`verify_shm_cmd.py` 15/15（PING/换代/版本单调/未知 op/超时/崩溃/SHUTDOWN unlink）；平台测试 `testCommandChannelDrivesUpdateDocument` 真实 IDEA 2026.2 全绿，平台回归 OK (72 tests)。当前边界：单文档单消费者、语义 RPC 仍走 TCP（docs/11 §4.2、R33/R38）。
+19. **SPSC 命令环通过（Phase 10 第二阶段②）**：arena 尾部追加无锁 SPSC 字节环（Java 写请求 / Go 读执行 / Go 写结果），payload 复用 documentserver line-JSON 契约（零新协议）；`CHANGE_DOCUMENT` 走共享内存发编辑→Go 应用 UTF-16 edits→重解析→原子发布新代→descriptor 从新 epoch 构造，`updateDocument` 不再失败；`ShmCommandChannel.call` 带 deadline 修复 R33（SIGSTOP server 后 800ms 超时、SIGCONT 恢复实测）。`verify_shm_cmd.py` 15/15（PING/换代/版本单调/未知 op/超时/崩溃/SHUTDOWN unlink）；平台测试 `testCommandChannelDrivesUpdateDocument` 真实 IDEA 2026.2 全绿，平台回归 OK (80 tests)。当前边界：单文档单消费者、语义 RPC 仍走 TCP（docs/11 §4.2、R33/R38）。
 
 **Phase 8 剩余项**：真实 >2GB 文件端到端、Windows Named Pipe、Windows+Java21 真机回归（交付前置）、多项目隔离。Phase 8 Linux 可验证项（分段 mmap、多文件并发隔离）已完成。
 **tsgo 桥接剩余项**：tsgo LSP 仅在 Go 后端进程内部；IDEA 侧诊断/补全已接 Annotator/CompletionContributor，但真实 UI 编辑操作自动化未做；tsgo 官方 Go API 尚未稳定，本桥接只依赖外部 LSP 协议。
