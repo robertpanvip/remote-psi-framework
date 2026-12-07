@@ -16,8 +16,9 @@
 | [04-Snapshot生命周期设计.md](docs/04-Snapshot生命周期设计.md) | 状态机、租约、异常恢复、不可变性 |
 | [05-Kotlin-PSI适配设计.md](docs/05-Kotlin-PSI适配设计.md) | Light PSI 路线、类结构、方法清单、兼容性边界 |
 | [06-Windows共享内存原型.md](docs/06-Windows共享内存原型.md) | Windows 设计（⚠️ 环境受限未实测） |
-| [07-风险清单.md](docs/07-风险清单.md) | 33 项风险，标注等级/状态/缓解 |
+| [07-风险清单.md](docs/07-风险清单.md) | 34 项风险，标注等级/状态/缓解 |
 | [08-性能与验证数据.md](docs/08-性能与验证数据.md) | 真实跨进程测试与性能数据（含 §5.12 PSI 查询 Benchmark 与 NodeRecord 协议扩展决策） |
+| [11-SharedMemoryCore.md](docs/11-SharedMemoryCore.md) | Phase 10 共享内存 arena：多代 slot + 原子发布协议（Linux 原型，17 项验证） |
 | [09-分阶段实施计划.md](docs/09-分阶段实施计划.md) | Phase 1-8 计划与当前进度（Phase 1-7 完成，Phase 8 部分完成） |
 | [10-PSI完整集成边界.md](docs/10-PSI完整集成边界.md) | 方案 A 完整 PSI 集成范围、已实现 EP、不支持清单（折叠/ASTNode/stub 等） |
 
@@ -65,6 +66,7 @@ integration/         跨进程集成测试（真实双进程）
   run_tsgo.sh                TypeScript 7 / tsgo 桥接端到端验收（诊断/跳转/重命名/补全 + 时延）
   run_bench.sh               PSI 查询 Benchmark（fanout/chain × 1k/10k/100k，NodeRecord 协议扩展决策依据）
   verify_stability.py        跨进程稳定性验证（崩溃恢复/孤儿.tmp/乱序版本/1MB大文件/emoji/CRLF/10文档并发，19 项）
+  verify_shm.py              SharedMemory Core 验证（逐代发布观察/高频竞态零撕裂/崩溃恢复/孤儿清理，17 项）
   verify_cross_process.py    Phase 1 双端比对器
   verify_phase2.py            Phase 2 查询比对器
   fetch_idea_sdk.py          ideaIC SDK 并发下载器（IDEA_VERSION 环境变量选版本，默认 2026.2）
@@ -107,6 +109,9 @@ TSGO_TSC=/path/to/tsrs bash run_tsgo.sh          # 已实测 15 passed, 0 failed
 
 # PSI 查询 Benchmark（NodeRecord 协议扩展决策依据，可重复执行）
 cd integration && bash run_bench.sh              # fanout/chain × 1k/10k/100k 数据表（docs/08 §5.12）
+
+# SharedMemory Core（Phase 10 第一阶段，Linux /dev/shm 多代 arena + 原子发布）
+python3 integration/verify_shm.py                # 17/17 checks passed（docs/11）
 
 # 跨进程稳定性验证（崩溃恢复/乱序/大文件/emoji/并发）
 python3 integration/verify_stability.py          # 19 passed, 0 failed（需先构建 documentserver 二进制）

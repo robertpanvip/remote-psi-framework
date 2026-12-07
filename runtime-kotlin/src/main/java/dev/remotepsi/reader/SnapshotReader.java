@@ -133,7 +133,7 @@ public final class SnapshotReader implements AutoCloseable {
                 ch.close();
                 throw new InvalidSnapshotException("file too small: " + size);
             }
-            List<MappedByteBuffer> segs = mapSegments(ch, size, segmentSize);
+            List<MappedByteBuffer> segs = mapSegments(ch, 0, size, segmentSize);
             return new SnapshotReader(path, ch, size, segmentSize, segs);
         } catch (Throwable t) {
             ch.close();
@@ -141,12 +141,29 @@ public final class SnapshotReader implements AutoCloseable {
         }
     }
 
-    private static List<MappedByteBuffer> mapSegments(FileChannel ch, long size, long segmentSize)
+    /**
+     * 从已打开的只读 FileChannel 的 [offset, offset+size) 区间打开 Snapshot。
+     * SharedMemory Core（Phase 10）用：arena 文件的一个 slot 区间即一个 Snapshot。
+     * channel 生命周期归调用方（arena reader）管理；此处只做映射与校验。
+     */
+    public static SnapshotReader open(FileChannel ch, long offset, long size,
+                                      Path label, long segmentSize) throws IOException {
+        if (segmentSize <= 0 || segmentSize > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("segmentSize out of range: " + segmentSize);
+        }
+        if (size < HEADER_SIZE) {
+            throw new InvalidSnapshotException("region too small: " + size);
+        }
+        List<MappedByteBuffer> segs = mapSegments(ch, offset, size, segmentSize);
+        return new SnapshotReader(label, ch, size, segmentSize, segs);
+    }
+
+    private static List<MappedByteBuffer> mapSegments(FileChannel ch, long baseOffset, long size, long segmentSize)
             throws IOException {
         List<MappedByteBuffer> out = new ArrayList<>();
         for (long off = 0; off < size; off += segmentSize) {
             long len = Math.min(segmentSize, size - off);
-            MappedByteBuffer b = ch.map(FileChannel.MapMode.READ_ONLY, off, len);
+            MappedByteBuffer b = ch.map(FileChannel.MapMode.READ_ONLY, baseOffset + off, len);
             b.order(ByteOrder.LITTLE_ENDIAN);
             out.add(b);
         }
@@ -166,6 +183,9 @@ public final class SnapshotReader implements AutoCloseable {
 
     /** 实际使用的分段大小（字节）。 */
     public long segmentSize() { return segmentSize; }
+
+    /** 默认分段大小（尊重 rpsi.mmap.segmentSize 系统属性），供 SharedMemory Core 等调用方使用。 */
+    public static long defaultSegmentSize() { return CONFIGURED_SEGMENT_SIZE; }
 
     /** 实际映射出的只读窗口数量。 */
     public int segmentCount() { return segments.size(); }
