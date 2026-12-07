@@ -41,7 +41,7 @@ sourceText 本地词法扫描补齐用户可感知功能；明确维护“不支
 
 | 能力 | 原因 | 判定 |
 |---|---|---|
-| 代码折叠（FoldingBuilder） | `FoldingDescriptor` 构造器强制非 null `ASTNode`；Light PSI `getNode()=null`。实测所有构造器均 checkNotNull，无法在不建 AST 的前提下生成描述符 | ❌ 不注册、不宣称 |
+| 代码折叠（FoldingBuilder） | ~~FoldingDescriptor 强制非 null ASTNode~~ **Phase 9 契约矩阵证实：FoldingDescriptor 内部零 cast，只调 getText()/getPsi()，外部 ASTNode 实现可用（§6.1）** | 🟡 第二阶段候选：影子 ASTNode + FoldingBuilder EP 端到端验证后宣称 |
 | PsiViewer 原生 AST 树 | 依赖 ASTNode | ❌ |
 | 依赖 ASTNode 的任意 IntelliJ API（PsiTreeUtil.psiToAst、部分 inspection/intentions） | Light PSI 无 AST | ❌ |
 | 本地 stub index / 跨文件索引查询 | 不做本地索引，语义在 Go 侧 | ❌ |
@@ -64,3 +64,47 @@ sourceText 本地词法扫描补齐用户可感知功能；明确维护“不支
 只有当出现“必须支持 ASTNode 系 API”的硬需求（如依赖 AST 的第三方插件生态、
 PsiViewer 原生树、语法感知增量重解析）时，才考虑自建 `ASTNode/FileASTNode`
 包装层 + 本地 stub/index。届时需重新评估“零 RPC getter + 只读 Snapshot”约束是否仍能保持。
+
+## 6. ASTNode 平台契约矩阵（Phase 9 第一阶段实测，20261207）
+
+静态反汇编（javap checkcast/instanceof 扫描）+ 真实平台动态探测
+（`AstNodeContractTest`，`ProbeAstNode`：不继承任何平台内部类的只读 ASTNode 实现，
+树结构直读 ABI）。测试 22 条契约全部固化，平台回归 **OK (68 tests)**。
+
+### 6.1 兼容（外部 ASTNode 实现可用，零 IPC）
+
+| 入口 | 机制（反汇编证据） | 实测 |
+|---|---|---|
+| `FoldingDescriptor(node, range)` 构造 | 内部只调 `getText()`/`getPsi()`，零 cast | ✅ 构造 + getRange/getGroup 全通过 |
+| `TreeUtil.findTopmostParent` | 纯接口遍历 `getTreeParent()` | ✅ 返回本节点 |
+| `TreeUtil.findCommonParent` | 同上 | ✅ |
+| UserData（putUserData/getUserData、copyable 变体） | 接口契约自实现 | ✅ roundtrip |
+| `node.getPsi()/getPsi(clazz)` | 自实现绑定 | ✅ |
+
+> **结论：代码折叠（FoldingBuilder）有救** —— 从 §3 不支持清单移出，改为
+> “Phase 9 第二阶段候选”：注册真实 FoldingBuilder EP + 平台端到端折叠测试后宣称。
+
+### 6.2 静默 null（不崩溃但返回空——比 CCE 更隐蔽）
+
+| 入口 | 机制 | 实测 |
+|---|---|---|
+| `SharedImplUtil.getParent(node)` | `treeElementToPsi` 内 `instanceof TreeElement` 防御 → null | ✅ 根/非根均 null |
+| `SharedImplUtil.findFileElement(node)` | `instanceof FileASTNode` 防御 → null | ✅ null |
+| `TreeUtil.findFirstLeaf(node)` | `instanceof LeafElement` 判定叶子；外部实现递归终止返回 null（checkcast null 通过） | ✅ null |
+
+> 平台"AST 视图"对外部实现呈现为**空视图**：影子 ASTNode 不得依赖这些工具。
+> `checkcast` 对 null 恒通过是静默化的根源（反汇编逐字节确认）。
+
+### 6.3 不兼容 / API 演进
+
+| 入口 | 2026.2 实测 |
+|---|---|
+| `SmartPointerManager.createSmartASTNodePointer` | **API 已移除**（只剩 PsiElement 指针）。PSI 指针对未绑定 VFS/ViewProvider 的 RemotePsiFile 抛 `IllegalArgumentException: findViewProvider must not be null`——第二阶段用 VFS 绑定文件重测 |
+| `FoldingDescriptor(ASTNode)` 单参构造 | 已移除（API 演进，非兼容性问题） |
+| ASTNode 修改类方法（addChild/replaceChild/...） | 平台内部可变树假设；影子实现一律 `IncorrectOperationException`（编辑走 Document → Go 重解析 → 换代，R34） |
+
+### 6.4 第二阶段（RemoteAstNode 正式实现）前置条件
+
+1. PSI 节点级映射：probe 绑的是文件根 PSI，正式实现需 `(snapshotId, nodeId)` → RemotePsiElement 映射（与 PSI 缓存键规约一致，docs/04 §6）。
+2. 对象缓存 + RemotePsiSession 换代框架内集成：换 Snapshot 整棵影子树作废，绝不原地改。
+3. VFS 绑定文件的智能指针重测；FoldingBuilder EP 端到端平台测试。

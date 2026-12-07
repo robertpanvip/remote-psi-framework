@@ -72,9 +72,13 @@ public class RuntimeSpiTest extends BasePlatformTestCase {
             assertEquals(3, session.documentVersion());
             assertEquals(2, rt.updateRequests().size());
 
-            // 等脚本结果全部投递完毕（最长 5s）
+            // 等脚本结果全部投递完毕（最长 5s）：先等 v3 被接受，再等 v2 迟到结果
+            // 投递（250ms 延迟）——过早断言会因结果仍在路上而假失败
             long deadline = System.currentTimeMillis() + 5000;
             while (session.currentSnapshotId() != SNAP_V3 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            while (session.staleParseDiscardedCount() < 1 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(20);
             }
             // v3 被接受；v2 结果迟到必须被丢弃

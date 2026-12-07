@@ -51,10 +51,11 @@ intellij-adapter/    Remote PSI 适配层（Phase 3-7 + R21 + 整改完成）
   src/main/resources/META-INF/plugin.xml  fileTypeFactory + lang.fileViewProviderFactory + gotoDeclarationHandler（R21）
   src/test/java/.../psi/  PsiAdaptersTest(21断言) + TestPsiManager + RemotePsiPlatformTest + DocumentWriteTest + VfsPluginTest + Phase8ConcurrencyTest
                           + RemotePsiSessionConsistencyTest(一致性 A–I) + RuntimeSpiTest(SPI 加载/乱序/崩溃/生命周期)
-                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (56 tests)
+                          + dev.remotepsi.reader.SnapshotValidatorTest(21 项恶意输入) —— 平台回归 OK (68 tests)
+  src/main/java/.../psi/ProbeAstNode.java  影子 ASTNode 原型（只读，树结构直读 ABI，修改一律拒绝）
   build_and_test.sh         Phase 3 真实 SDK 编译 + 21 断言一键脚本
   run_platform_test.sh      真实插件加载 + PlatformTestCase 一键脚本(OK 14 tests)
-  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 56 tests）
+  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 68 tests）
 integration/         跨进程集成测试（真实双进程）
   run_integration.sh         一键测试（Phase 1 + Phase 2）
   run_phase5.sh              Phase 5 生命周期一键测试（Go server + Java client，24 断言）
@@ -83,7 +84,7 @@ cd intellij-adapter && bash build_and_test.sh    # 21 passed, 0 failed
 
 # Phase 4/5/7/R21/Phase8 平台层：真实 IntelliJ Platform 插件加载 + 集成测试（非 mock）
 # 版本基线：IntelliJ IDEA 2026.2 (build 262) + JDK 25（plugin.xml since-build=262，仅支持 2026.2+）
-cd intellij-adapter && bash run_platform_test_262.sh  # OK (56 tests, 真实 IDEA 2026.2 + JDK25：原 22 项 + 一致性 A–I + SnapshotValidator 21 项恶意输入 + Runtime SPI)
+cd intellij-adapter && bash run_platform_test_262.sh  # OK (68 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条)
 # 历史：run_platform_test.sh 为 2023.3 (233) 版本，自基线切换后仅作参考（233 无法再安装 since-build=262 的插件）
 
 # Phase 5：Snapshot 版本与生命周期（Go lifecycleserver + Java client 两独立进程）

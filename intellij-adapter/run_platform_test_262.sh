@@ -65,6 +65,11 @@ mkdir -p "$SNAP_DIR/consistency"
   -session 9 -document 9000 -tree 9001 -snapshot 9002 -version 2 >/dev/null
 "$ROOT/integration/gowriter" -src 'func v3 text here(x) { return x; }' -out "$SNAP_DIR/consistency" \
   -session 9 -document 9000 -tree 9001 -snapshot 9003 -version 3 >/dev/null
+# RuntimeSpiTest 依赖的乱序脚本快照（9102/9103，依赖必须显式声明保证可重复执行）
+"$ROOT/integration/gowriter" -src 'func v2 snapshot(x) { return x; }' -out "$SNAP_DIR/consistency" \
+  -session 9 -document 9100 -tree 9101 -snapshot 9102 -version 2 >/dev/null
+"$ROOT/integration/gowriter" -src 'func v3 snapshot(x) { return x; }' -out "$SNAP_DIR/consistency" \
+  -session 9 -document 9100 -tree 9101 -snapshot 9103 -version 3 >/dev/null
 
 echo "===== [2/4] 编译适配层 + 测试（JDK25）====="
 rm -rf "$OUT" && mkdir -p "$OUT/test"
@@ -145,5 +150,6 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.PsiFeaturesTest \
   dev.remotepsi.psi.RemotePsiSessionConsistencyTest \
   dev.remotepsi.psi.RuntimeSpiTest \
+  dev.remotepsi.psi.AstNodeContractTest \
   dev.remotepsi.reader.SnapshotValidatorTest
 echo "===== 完成 ====="
