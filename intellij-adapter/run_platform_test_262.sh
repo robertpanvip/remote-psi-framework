@@ -95,6 +95,7 @@ echo "===== [2/4] 编译适配层 + 测试（JDK25）====="
 rm -rf "$OUT" && mkdir -p "$OUT/test"
 if ! "$JDK/bin/javac" -cp "$CP" -d "$OUT" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/Json.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/ProjectedIndex.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/ControlChannel.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/SnapshotLifecycle.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java" \
@@ -180,6 +181,7 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.AstNodeContractTest \
   dev.remotepsi.psi.RemoteAstNodeTest \
   dev.remotepsi.psi.RemoteWriteOpTest \
+  dev.remotepsi.psi.ProjectedIndexPlatformTest \
   dev.remotepsi.psi.ShmTransportTest \
   dev.remotepsi.reader.SnapshotValidatorTest
 echo "===== 完成 ====="

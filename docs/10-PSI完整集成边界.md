@@ -160,3 +160,31 @@ overlay"、非"同步等待换代"），理由：Go 持有权威文本/AST，保
 - **诚实边界**：树是异步更新的——编辑后旧 PSI 立即陈旧，必须换代后重取；"两边都能操作"
   的 Go 侧由命令环 `CHANGE_DOCUMENT`（docs/11）与 Snapshot 发布完成，Java 侧由本节完成；
   本层不承诺同步可见的 Java 侧可变树。
+
+### 6.8 跨文件投影索引（Phase 11 路线①，20261207）
+
+用户追问"跨文件索引为什么不行 / 有没有其他方案"。结论：拿"平台索引**对象**"与保持
+"Go 权威 + 零复制只读 + 异步换代"是 API 契约级硬冲突，无第三条路；但只拿"跨文件
+**查询能力**"不拿"索引对象"，存在路线①——本项目已实现。
+
+- **边界诚实**：这不是平台 `StubIndex`/`FileBasedIndex` 对象。第三方插件直查
+  `StubIndex.getInstance()` 仍不支持（只有方案 B 能给）。本层提供的是自家 EP 可消费的
+  本地倒排表。
+- **Go 侧 `semantic.ProjectIndex`**：聚合所有已 OPEN 文档的符号表，按 name 建倒排表 +
+  `(documentId,nodeId)` 身份表。`Put`/`Remove` 使 generation 自增；快照按 documentId/name/
+  nodeId 稳定排序（避免 Go map 无序导致快照不稳定）。`Resolve`/`FindUsages` 跨文档。
+- **nodeId 碰撞（R41）**：`tree.stableID("/file")` 是常量，不同文档同名节点 nodeId 相同——
+  身份键必须是 `(documentId,nodeId)` 二元组。Go/Java 双侧测试均固化此隔离。
+- **Java 侧 `ProjectedIndex`**：从 `PROJECT_SNAPSHOT` 响应一次性构建内存倒排表，
+  `lookup/definitions/resolve/findUsages/searchByName` 全部本地零 RPC；换代作废。
+- **传输**：复用 semanticserver TCP 通道，新增 `PROJECT_SNAPSHOT/LOOKUP/RESOLVE/
+  FIND_USAGES/GENERATION/REMOVE` 命令。`TcpSemanticRpcClient.prefetchProjectIndex()` 后台预取。
+- **消费端**：`SemanticRpcClient.projectIndex()` 默认空入口，`RemotePsiFactory.projectedIndex()`
+  供查找引用/全局符号搜索读取。跨文件 PSI 跳转受 VFS 绑定限制，符号搜索返回
+  (documentId,nodeId) 元数据，不构造跨文件 PSI 元素——诚实边界。
+- **实测 bug 修复**：换代作废投影时若只清表不重置 generation 水位，同代重新预取会被
+  `gen <= 水位` 误判丢弃——`invalidateProjection()` 同时重置水位（端到端测试复现并验证）。
+- **验证**：`run_projected_index.sh` 11/11（跨文档解析/查引用/前缀搜索/换代作废/TCP 关闭后
+  仍可查）；`ProjectedIndexPlatformTest` 5 项；`semantic/project_test.go` 5 项；平台回归 OK (92 tests)。
+- **轻量树可用 ≠ 平台索引可做**：Phase 9 第三阶段的 `getLighterAST()` 与本节投影索引
+  都不改变 §3 不支持清单的边界——平台原生 stub/index 对象仍不做。

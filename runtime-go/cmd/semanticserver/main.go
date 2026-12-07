@@ -47,6 +47,7 @@ type command struct {
 	Source          string `json:"source"`
 	NodeID          flexUint64 `json:"nodeId"`
 	NewName         string `json:"newName"`
+	Name            string `json:"name"`          // 投影索引按名查询
 	NodeIDs         []flexUint64 `json:"nodeIds"` // 批量 resolve
 }
 
@@ -66,6 +67,12 @@ type response struct {
 	Usages          []uint64            `json:"usages,omitempty"`
 	Edits           []semantic.TextEdit `json:"edits,omitempty"`
 	Symbols         []symbolJSON        `json:"symbols,omitempty"`
+	// Phase 11 投影索引字段
+	Generation      uint64              `json:"generation,omitempty"`
+	ProjectEntries  []semantic.SymbolRef `json:"projectEntries,omitempty"`
+	TargetDocumentID uint64             `json:"targetDocumentId,omitempty"`
+	UsageRefs       []semantic.SymbolRef `json:"usageRefs,omitempty"`
+	Name            string              `json:"name,omitempty"`
 }
 
 // docState 是单个 document 的当前 Snapshot + 符号表。
@@ -76,8 +83,9 @@ type docState struct {
 }
 
 type server struct {
-	mu   sync.RWMutex
-	docs map[uint64]*docState
+	mu      sync.RWMutex
+	docs    map[uint64]*docState
+	project *semantic.ProjectIndex // Phase 11 跨文档投影索引（Go 权威）
 }
 
 func (s *server) dispatch(c *command) response {
@@ -88,8 +96,11 @@ func (s *server) dispatch(c *command) response {
 		if err != nil { return response{OK: false, Error: "build symbols: " + err.Error()} }
 		s.mu.Lock()
 		s.docs[c.DocumentID.u64()] = &docState{snapshotID: c.SnapshotID.u64(), version: c.Version.u64(), table: tbl}
+		// 同步注册到跨文档投影索引；换代使 generation 自增。
+		s.project.Put(c.DocumentID.u64(), tbl)
+		gen := s.project.Generation()
 		s.mu.Unlock()
-		return response{OK: true, SnapshotID: c.SnapshotID.u64(), Version: c.Version.u64()}
+		return response{OK: true, SnapshotID: c.SnapshotID.u64(), Version: c.Version.u64(), Generation: gen}
 
 	case "RESOLVE":
 		s.mu.RLock()
@@ -142,6 +153,49 @@ func (s *server) dispatch(c *command) response {
 		s.mu.RUnlock()
 		return response{OK: true, SnapshotID: sid, Version: ver, Symbols: out}
 
+	// ---- Phase 11：跨文档投影索引（Java 一次性拉走，本地零 RPC 查询）----
+	case "PROJECT_GENERATION":
+		s.mu.RLock()
+		gen := s.project.Generation()
+		n := s.project.DocumentCount()
+		s.mu.RUnlock()
+		return response{OK: true, Generation: gen, SnapshotID: uint64(n)} // SnapshotID 复用为文档数（诊断）
+
+	case "PROJECT_SNAPSHOT":
+		s.mu.RLock()
+		snap := s.project.Snapshot()
+		s.mu.RUnlock()
+		return response{OK: true, Generation: snap.Generation, ProjectEntries: snap.Entries}
+
+	case "PROJECT_LOOKUP":
+		s.mu.RLock()
+		refs := s.project.Lookup(c.Name)
+		gen := s.project.Generation()
+		s.mu.RUnlock()
+		return response{OK: true, Generation: gen, UsageRefs: refs}
+
+	case "PROJECT_RESOLVE":
+		s.mu.RLock()
+		td, tn, ok := s.project.Resolve(c.DocumentID.u64(), c.NodeID.u64())
+		gen := s.project.Generation()
+		s.mu.RUnlock()
+		if !ok { return response{OK: true, Generation: gen} }
+		return response{OK: true, Generation: gen, TargetDocumentID: td, TargetNodeID: tn}
+
+	case "PROJECT_FIND_USAGES":
+		s.mu.RLock()
+		refs := s.project.FindUsages(c.DocumentID.u64(), c.NodeID.u64())
+		gen := s.project.Generation()
+		s.mu.RUnlock()
+		return response{OK: true, Generation: gen, UsageRefs: refs}
+
+	case "PROJECT_REMOVE":
+		s.mu.Lock()
+		s.project.Remove(c.DocumentID.u64())
+		gen := s.project.Generation()
+		s.mu.Unlock()
+		return response{OK: true, Generation: gen}
+
 	default:
 		return response{OK: false, Error: "unknown op: " + c.Op}
 	}
@@ -150,7 +204,7 @@ func (s *server) dispatch(c *command) response {
 func main() {
 	port := flag.Int("port", 0, "TCP port (0 = auto-assign, printed to stdout)")
 	flag.Parse()
-	srv := &server{docs: make(map[uint64]*docState)}
+	srv := &server{docs: make(map[uint64]*docState), project: semantic.NewProjectIndex()}
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil { fmt.Fprintln(os.Stderr, "listen:", err); os.Exit(1) }
 	defer ln.Close()

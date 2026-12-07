@@ -59,7 +59,7 @@ intellij-adapter/    Remote PSI 适配层（Phase 3-7 + R21 + 整改完成）
   src/main/java/.../psi/RemoteFoldingBuilder.java  代码折叠 EP（FoldingBuilderEx + 影子 ASTNode）
   build_and_test.sh         Phase 3 真实 SDK 编译 + 21 断言一键脚本
   run_platform_test.sh      真实插件加载 + PlatformTestCase 一键脚本(OK 14 tests)
-  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 87 tests）
+  run_platform_test_262.sh  真实 IDEA 2026.2 + JDK25 平台测试一键脚本（OK 92 tests）
 integration/         跨进程集成测试（真实双进程）
   run_integration.sh         一键测试（Phase 1 + Phase 2）
   run_phase5.sh              Phase 5 生命周期一键测试（Go server + Java client，24 断言）
@@ -90,7 +90,7 @@ cd intellij-adapter && bash build_and_test.sh    # 21 passed, 0 failed
 
 # Phase 4/5/7/R21/Phase8 平台层：真实 IntelliJ Platform 插件加载 + 集成测试（非 mock）
 # 版本基线：IntelliJ IDEA 2026.2 (build 262) + JDK 25（plugin.xml since-build=262，仅支持 2026.2+）
-cd intellij-adapter && bash run_platform_test_262.sh  # OK (87 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Phase 9 影子 ASTNode/折叠/LighterAST 端到端 8 项 + Phase 9 第四阶段修改类操作 7 项 + Shm transport 换代/ABA/不可变性 3 项 + SPSC 命令环 updateDocument 1 项)
+cd intellij-adapter && bash run_platform_test_262.sh  # OK (92 tests, 真实 IDEA 2026.2 + JDK25：原 56 项 + ASTNode 平台契约矩阵 22 条 + Phase 9 影子 ASTNode/折叠/LighterAST 端到端 8 项 + Phase 9 第四阶段修改类操作 7 项 + Shm transport 换代/ABA/不可变性 3 项 + SPSC 命令环 updateDocument 1 项)
 # 历史：run_platform_test.sh 为 2023.3 (233) 版本，自基线切换后仅作参考（233 无法再安装 since-build=262 的插件）
 
 # Phase 5：Snapshot 版本与生命周期（Go lifecycleserver + Java client 两独立进程）
@@ -157,6 +157,8 @@ python3 integration/verify_stability.py          # 19 passed, 0 failed（需先�
 
 ## 🔜 下一步
 
+21. **跨文件投影索引通过（Phase 11 路线①）**：不重建平台索引对象，把"跨文件查询能力"投影到 Java 内存——Go 侧 `semantic.ProjectIndex` 聚合所有已注册文档符号表、按 name 建倒排表，`(documentId,nodeId)` 复合身份（nodeId 基于结构路径，跨文档碰撞已实测隔离）；快照带 generation，换代自增。Java 侧 `ProjectedIndex` 一次性拉快照构建本地倒排表，之后 resolve/findUsages/全局符号搜索**零 RPC**。`TcpSemanticRpcClient` 后台预取 + 换代作废；`SemanticRpcClient.projectIndex()` 默认空入口，`RemotePsiFactory.projectedIndex()` 供消费端读取。实测发现并修复真实 bug：换代作废投影时未重置 generation 水位导致同代无法重新预取。端到端 `run_projected_index.sh` 11/11（跨文档解析/查引用/前缀搜索/换代作废/TCP 关闭后仍可查），平台 `ProjectedIndexPlatformTest` 5 项，平台回归 **OK (92 tests)**。
+
 20. **修改类操作支持（Phase 9 第四阶段）**：`RemoteDocumentEdits` 把 PSI/ASTNode 的
     `delete`/`replace`/`setName`/`addChild`/`addLeaf`/`removeChild`/`removeRange`/
     `replaceChild`/`addChildren`/`replaceAllChildrenToChildrenOf` 统一翻译成 UTF-16
@@ -171,6 +173,6 @@ python3 integration/verify_stability.py          # 19 passed, 0 failed（需先�
 
 **Phase 8 剩余项**：真实 >2GB 文件端到端、Windows Named Pipe、Windows+Java21 真机回归（交付前置）、多项目隔离。Phase 8 Linux 可验证项（分段 mmap、多文件并发隔离）已完成。
 **tsgo 桥接剩余项**：tsgo LSP 仅在 Go 后端进程内部；IDEA 侧诊断/补全已接 Annotator/CompletionContributor，但真实 UI 编辑操作自动化未做；tsgo 官方 Go API 尚未稳定，本桥接只依赖外部 LSP 协议。
-**方案 A 剩余项**：PsiViewer 原生树、本地 stub index、依赖 ASTNode 且走 SharedImplUtil 静默 null 的任意 API、tsgo hover 语义文档——见 `docs/10` 不支持清单。**代码折叠已由 Phase 9 第二阶段实现**（`RemoteFoldingBuilder` + 影子 ASTNode，`getNode()` 仍为 null）；**`getLighterAST()` 已由第三阶段补全**（`RemoteLighterAST` 只读映射 Snapshot）。
-**诚实边界**：Go 侧当前为全量重解析 + 稳定 ID 复用，语法感知的增量重解析列为后续；纯共享内存无法计算语义（需 Go 符号表），本地缓存仅代表「预取后零网络」路径；R21 已打通 `PsiManager.findFile` 与声明导航；编辑闭环保证 Document 可用/文本一致/变更可观测，真正的 Go 重解析由上层控制通道（Phase 5/6 原语）负责；**修改类 PSI/ASTNode 操作已翻译为 Document 编辑并交给 Go 权威重解析（Phase 9 第四阶段），但树是异步更新的——编辑后旧 PSI 立即陈旧、须换代后重取**；`clone()`/`copyElement()` 与脱离快照的可变副本仍不支持；依赖 ASTNode 且走 SharedImplUtil 静默 null 的 API 仍不可用（R1/R34）。
+**方案 A 剩余项**：PsiViewer 原生树、平台原生 stub index 对象、依赖 ASTNode 且走 SharedImplUtil 静默 null 的任意 API、tsgo hover 语义文档——见 `docs/10` 不支持清单。**跨文件查询能力已由 Phase 11 投影索引补齐**（Go 建倒排表 → Java 本地零 RPC 查询，非平台索引对象）。**代码折叠已由 Phase 9 第二阶段实现**（`RemoteFoldingBuilder` + 影子 ASTNode，`getNode()` 仍为 null）；**`getLighterAST()` 已由第三阶段补全**（`RemoteLighterAST` 只读映射 Snapshot）。
+**诚实边界**：Go 侧当前为全量重解析 + 稳定 ID 复用，语法感知的增量重解析列为后续；纯共享内存无法计算语义（需 Go 符号表），本地缓存仅代表「预取后零网络」路径；R21 已打通 `PsiManager.findFile` 与声明导航；编辑闭环保证 Document 可用/文本一致/变更可观测，真正的 Go 重解析由上层控制通道（Phase 5/6 原语）负责；**修改类 PSI/ASTNode 操作已翻译为 Document 编辑并交给 Go 权威重解析（Phase 9 第四阶段），但树是异步更新的——编辑后旧 PSI 立即陈旧、须换代后重取**；`clone()`/`copyElement()` 与脱离快照的可变副本仍不支持；依赖 ASTNode 且走 SharedImplUtil 静默 null 的 API 仍不可用（R1/R34）；**Phase 11 投影索引提供的是跨文件"查询能力"而非平台 `StubIndex`/`FileBasedIndex` 索引对象——第三方插件直查平台索引对象仍不支持**；跨文件 PSI 跳转受 VFS 绑定限制，符号搜索返回 (documentId,nodeId) 元数据（R41）。
 在真实 Windows + Java 21 环境完成 Phase 1 回归之前，不宣称"第一版支持 Windows"。

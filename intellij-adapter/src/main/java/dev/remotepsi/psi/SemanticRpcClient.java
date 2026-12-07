@@ -47,6 +47,14 @@ public interface SemanticRpcClient {
         return new CompletionItem[0];
     }
 
+    /**
+     * Phase 11：本地跨文档投影索引（零 RPC）。默认空，真实实现由
+     * TcpSemanticRpcClient 后台预取后覆盖。消费方（引用解析/符号搜索）只读此表。
+     */
+    default dev.remotepsi.semantic.ProjectedIndex projectIndex() {
+        return dev.remotepsi.semantic.ProjectedIndex.empty();
+    }
+
     /** 诊断 DTO：偏移为 UTF-16 code unit。 */
     final class Diagnostic {
         public final int startUtf16;

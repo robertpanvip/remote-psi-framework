@@ -138,6 +138,14 @@ public final class RemotePsiFactory {
         return snapshot.documentId;
     }
 
+    /**
+     * Phase 11：本地投影索引上的跨文档符号查询（零 RPC、零阻塞）。
+     * 供查找引用/全局符号搜索消费；未预取时返回空。
+     */
+    public dev.remotepsi.semantic.ProjectedIndex projectedIndex() {
+        return rpc.projectIndex();
+    }
+
     public PsiManager getManager() {
         return manager;
     }

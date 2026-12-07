@@ -48,6 +48,9 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
     // 补全缓存：uri -> offset -> items（只缓存当前 snapshot/version 的结果）
     private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, CompletionItem[]>> completionCache =
             new ConcurrentHashMap<>();
+    // Phase 11 跨文档投影索引：一次性从 Go 拉快照，本地零 RPC 查询；换代整体作废。
+    private volatile ProjectedIndex projectedIndex = ProjectedIndex.empty();
+    private final AtomicLong projectGeneration = new AtomicLong(0);
 
     private static final class DiagnosticsCacheEntry {
         final long snapshotId;
@@ -71,6 +74,7 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         if (!Json.asBool(r.get("ok"))) throw new IOException("OPEN failed: " + r.get("error"));
         this.snapshotId = snapshotId;
         this.version = version;
+        invalidateProjection(); // 换代：旧投影作废，允许重新预取
     }
 
     /** 打开一个 tsgo 桥接文档（uri + Snapshot + LSP didOpen）。 */
@@ -87,6 +91,7 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         resolveCache.clear();
         diagnosticsCache.clear();
         completionCache.clear();
+        invalidateProjection(); // 换代：旧投影作废
     }
 
     /** 当前 tsgo 桥接文档 URI（未设置返回 null）。 */
@@ -106,10 +111,56 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         resolveCache.clear();
         diagnosticsCache.clear();
         completionCache.clear();
+        invalidateProjection(); // 换代：旧投影作废
+    }
+
+    /**
+     * 作废投影：清空本地表并重置 generation 水位。
+     * 必须同时重置 projectGeneration，否则同一 Go generation 的重新预取会被
+     * "gen <= 水位" 误判为未前进——实测发现并修复的真实 bug。
+     */
+    private void invalidateProjection() {
+        projectedIndex = ProjectedIndex.empty();
+        projectGeneration.set(0);
     }
 
     public long staleDiscardedCount() { return staleDiscarded.get(); }
     public int cachedResolveCount() { return resolveCache.size(); }
+
+    // ------- Phase 11：跨文档投影索引（Go 算 + Java 存 + 本地零 RPC）-------
+
+    /**
+     * 后台预取跨文档投影索引。立即返回，不阻塞 EDT。
+     * 结果仅在 generation 前进时替换，旧投影整体作废。
+     */
+    public CompletableFuture<Integer> prefetchProjectIndex() {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Map<String, Object> r = channel.call(Json.cmd("PROJECT_SNAPSHOT"));
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("PROJECT_SNAPSHOT: " + r.get("error"));
+                ProjectedIndex fresh = ProjectedIndex.fromResponse(r);
+                long gen = fresh.generation();
+                if (gen <= projectGeneration.get()) return 0; // 未前进，丢弃
+                projectGeneration.set(gen);
+                projectedIndex = fresh;
+                return fresh.size();
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    /** 本地只读投影索引；未预取/已作废时为空。零 RPC、零阻塞。 */
+    public ProjectedIndex projectIndex() { return projectedIndex; }
+
+    public long projectGeneration() { return projectGeneration.get(); }
+
+    /** 让引用解析优先走本地投影（跨文档能力），未命中回退旧的单文档缓存。 */
+    public Long resolveWithProject(long curSnap, long curVer, long documentId, long nodeId) {
+        if (curSnap != this.snapshotId || curVer != this.version) return null;
+        ProjectedIndex pi = projectedIndex;
+        ProjectedIndex.Entry target = pi.resolve(documentId, nodeId);
+        if (target != null) return target.nodeId;
+        return resolve(curSnap, curVer, nodeId); // 回退单文档缓存
+    }
 
     /**
      * Step7：Go 侧对携带 expectedVersion 且已过期的请求返回 ok=false + "stale request: ..."。
