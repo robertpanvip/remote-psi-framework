@@ -8,6 +8,7 @@ import dev.remotepsi.runtime.RemoteRuntimeLoader;
 import dev.remotepsi.runtime.RuntimeSupport;
 import dev.remotepsi.shm.ShmRemoteRuntime;
 import dev.remotepsi.shm.ShmSnapshotSource;
+import dev.remotepsi.shm.ShmCommandChannel;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class ShmTransportTest extends BasePlatformTestCase {
     private static final String ARENA = System.getProperty("remote.psi.shm.arena");
+    private static final String CMD_ARENA = System.getProperty("remote.psi.shm.cmd.arena");
     private static final long DOC = 9300L;
     private static final long TREE = 9301L;
 
@@ -140,6 +142,41 @@ public class ShmTransportTest extends BasePlatformTestCase {
                         expected.getMessage() != null && expected.getMessage().contains("reused"));
             }
             System.out.println("  PASS  forged/stale epoch rejected (ABA defense)");
+        } finally {
+            rt.close();
+        }
+    }
+
+    /**
+     * Phase 10 第二阶段②：SPSC 命令环让 shm transport 支持写回（updateDocument）。
+     * 真实平台验证：命令通道探测 → CHANGE_DOCUMENT 经共享内存发送 → Go 发布新代 →
+     * Session 换代；PSI 文本含 Go 权威编辑结果（零 TCP、零 RPC）。
+     */
+    public void testCommandChannelDrivesUpdateDocument() throws Exception {
+        assertNotNull("runner must pass -Dremote.psi.shm.cmd.arena", CMD_ARENA);
+        RemoteRuntime rt = new ShmRemoteRuntime(Path.of(CMD_ARENA), 15_000);
+        rt.start();
+        try {
+            assertTrue("command rings must be detected", ((ShmRemoteRuntime) rt).hasCommandChannel());
+            // 命令模式 server 的 docId=9400；用 QUERY 直连通道校验往返
+            try (ShmCommandChannel ch = ShmCommandChannel.open(Path.of(CMD_ARENA), 5000)) {
+                Map<String, Object> pong = ch.call("{\"op\":\"PING\"}");
+                assertEquals("PONG", String.valueOf(pong.get("sourceText")));
+            }
+            RuntimeSupport.SnapshotDescriptor d0 = rt.openDocument(9400, 9401, "", 0, Path.of("/tmp"));
+            // updateDocument 走命令环发 CHANGE_DOCUMENT，等 Go 发布新代
+            RuntimeSupport.RemoteTextEdit edit =
+                    new RuntimeSupport.RemoteTextEdit(0, 0, "// shm-cmd-edit ");
+            RuntimeSupport.SnapshotDescriptor d1 = rt.updateDocument(9400, 2,
+                    java.util.List.of(edit), Path.of("/tmp")).get(20, TimeUnit.SECONDS);
+            assertTrue("new snapshot after command", d1.snapshotId > d0.snapshotId);
+            assertEquals(2, d1.documentVersion);
+            assertTrue("descriptor carries shm source", d1.source instanceof ShmSnapshotSource);
+            try (dev.remotepsi.reader.SnapshotReader r = d1.source.open()) {
+                assertTrue("Go applied the edit via command ring: " + r.sourceText(),
+                        r.sourceText().startsWith("// shm-cmd-edit "));
+                assertEquals(d1.snapshotId, r.snapshotId);
+            }
         } finally {
             rt.close();
         }

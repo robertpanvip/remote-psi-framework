@@ -33,6 +33,8 @@ public final class ShmArenaReader implements AutoCloseable {
     static final int OFF_PUBLISH_EPOCH = 56;
     static final int OFF_SERVER_PID = 64;
     static final int OFF_HEARTBEAT = 72;
+    static final int OFF_CMD_OFFSET = 80;
+    static final int OFF_CMD_CAPACITY = 88;
 
     // ---- slotHeader 布局（slot 区间内字节偏移）----
     public static final int SLOT_HEADER_SIZE = 64;
@@ -110,6 +112,9 @@ public final class ShmArenaReader implements AutoCloseable {
     public long serverPid() { return getLong(global, OFF_SERVER_PID); }
     public long heartbeatMs() { return getLong(global, OFF_HEARTBEAT); }
     public long slotCount() { return slotCount; }
+
+    /** 本 arena 是否启用了 SPSC 命令环（cmdOffset>0）。 */
+    public boolean commandsEnabled() { return getLong(global, OFF_CMD_OFFSET) > 0; }
 
     /**
      * 打开当前 active slot 对应的 Snapshot（含五层校验）。

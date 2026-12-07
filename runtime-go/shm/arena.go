@@ -13,10 +13,18 @@
 //	  56 publishEpoch        (每次发布 +1，原子写)
 //	  64 serverPid
 //	  72 heartbeatUnixMs
-//	  80 reserved...
+//	  80 cmdOffset          (命令请求环绝对偏移；0=未启用命令)
+//	  88 cmdCapacity        (请求环 data 字节数，2 的幂)
+//	  96 respOffset         (命令结果环绝对偏移；0=未启用命令)
+//	  104 respCapacity      (结果环 data 字节数，2 的幂)
+//	  112 reserved...
 //	slots[dataOffset + i*slotStride]
-//	  slotHeader (64B)：epoch / snapshotID / dataSize / reserved
+//	  slotHeader (64B)：epoch / snapshotID / dataSize / refCount
 //	  snapshot bytes (dataSize, 即 Snapshot v2 原始二进制，零协议改动)
+//	command rings（可选，-commands 模式启用）：
+//	  requestRing: header(16B head/tail) + data[cmdCapacity]
+//	  responseRing: header(16B head/tail) + data[respCapacity]
+//	  SPSC 无锁；payload = line-JSON（复用既有命令协议，零新协议）
 //
 // 发布协议（防撕裂读）：
 //  1. Go 写 slot 数据 + slotHeader.epoch → msync → fence
@@ -50,10 +58,10 @@ const (
 
 // slotHeader 字段偏移。
 const (
-	slotOffEpoch     = 0
+	slotOffEpoch      = 0
 	slotOffSnapshotID = 8
-	slotOffDataSize  = 16
-	slotOffRefCount  = 24 // Java 读者原子 pin/unpin；非零 slot 禁止复用（防覆写旧代 mmap）
+	slotOffDataSize   = 16
+	slotOffRefCount   = 24 // Java 读者原子 pin/unpin；非零 slot 禁止复用（防覆写旧代 mmap）
 )
 const (
 	offMagic           = 0
@@ -66,25 +74,64 @@ const (
 	offPublishEpoch    = 56
 	offServerPid       = 64
 	offHeartbeat       = 72
+	offCmdOffset       = 80
+	offCmdCapacity     = 88
+	offRespOffset      = 96
+	offRespCapacity    = 104
 )
 
 type Writer struct {
-	path     string
-	f        *os.File
-	data     []byte // 整个 arena 的映射
-	slotCap  uint64 // 单 slot 可容纳的最大 snapshot 字节数 = slotStride - SlotHeaderSize
+	path      string
+	f         *os.File
+	data      []byte // 整个 arena 的映射
+	slotCap   uint64 // 单 slot 可容纳的最大 snapshot 字节数 = slotStride - SlotHeaderSize
 	nextEpoch uint64
+	cmdRing   *Ring // 可选：Java→Go 请求环
+	respRing  *Ring // 可选：Go→Java 结果环
 }
 
-// CreateArena 创建并初始化 arena 文件（O_RDWR|O_CREAT|O_TRUNC，map 为读写）。
-// slotStride 自动向上取整到页大小倍数。
+// nextPow2 返回 >= v 的最小 2 的幂（命令环 data 容量必须 2 的幂，Ring 用掩码取模）。
+func nextPow2(v uint64) uint64 {
+	if v == 0 {
+		return 1
+	}
+	v--
+	v |= v >> 1
+	v |= v >> 2
+	v |= v >> 4
+	v |= v >> 8
+	v |= v >> 16
+	v |= v >> 32
+	return v + 1
+}
+
+// CreateArena 创建无命令环的 arena（旧调用零改动，行为与 Phase 10 一阶段完全一致）。
 func CreateArena(path string, slotCount int, maxSnapshotBytes int) (*Writer, error) {
+	return CreateArenaWithCommands(path, slotCount, maxSnapshotBytes, 0)
+}
+
+// CreateArenaWithCommands 创建 arena；cmdCapacity>0 时在 slot 区之后追加一对 SPSC 命令环。
+// 请求/结果环容量相同，取 >=cmdCapacity 的 2 的幂。
+func CreateArenaWithCommands(path string, slotCount int, maxSnapshotBytes int, cmdCapacity int) (*Writer, error) {
 	if slotCount <= 0 || maxSnapshotBytes <= 0 {
 		return nil, fmt.Errorf("invalid arena params: slots=%d max=%d", slotCount, maxSnapshotBytes)
 	}
 	page := uint64(os.Getpagesize())
 	stride := (uint64(maxSnapshotBytes) + SlotHeaderSize + page - 1) / page * page
-	arenaSize := uint64(GlobalHeaderSize) + uint64(slotCount)*stride
+	dataOff := uint64(GlobalHeaderSize)
+	arenaSize := dataOff + uint64(slotCount)*stride
+	var cmdCap uint64
+	var cmdOff, respOff uint64
+	if cmdCapacity > 0 {
+		cmdCap = nextPow2(uint64(cmdCapacity))
+		if cmdCap < FrameHeaderSize+64 { // 至少容纳帧头 + 最小命令
+			cmdCap = FrameHeaderSize + 64
+			cmdCap = nextPow2(cmdCap)
+		}
+		cmdOff = dataOff + uint64(slotCount)*stride
+		respOff = cmdOff + FrameHeaderSize + cmdCap
+		arenaSize = respOff + FrameHeaderSize + cmdCap
+	}
 	if arenaSize > maxMapped {
 		return nil, fmt.Errorf("arena too large: %d", arenaSize)
 	}
@@ -106,18 +153,52 @@ func CreateArena(path string, slotCount int, maxSnapshotBytes int) (*Writer, err
 	putU64(data, offArenaSize, arenaSize)
 	putU64(data, offSlotCount, uint64(slotCount))
 	putU64(data, offSlotStride, stride)
-	putU64(data, offDataOffset, uint64(GlobalHeaderSize))
+	putU64(data, offDataOffset, dataOff)
 	putU64(data, offActiveSlot, NoSlot)
 	putU64(data, offPublishEpoch, 0)
 	putU64(data, offServerPid, uint64(os.Getpid()))
 	putU64(data, offHeartbeat, nowMs())
+	var cmdRing, respRing *Ring
+	if cmdCap > 0 {
+		putU64(data, offCmdOffset, cmdOff)
+		putU64(data, offCmdCapacity, cmdCap)
+		putU64(data, offRespOffset, respOff)
+		putU64(data, offRespCapacity, cmdCap)
+		// ring header 的 head/tail 初始为 0（make/map 已清零，显式置位便于审计）
+		putU64(data, int(cmdOff), 0)
+		putU64(data, int(cmdOff)+8, 0)
+		putU64(data, int(respOff), 0)
+		putU64(data, int(respOff)+8, 0)
+		cmdRing = newRing(data, int(cmdOff), cmdCap)
+		respRing = newRing(data, int(respOff), cmdCap)
+	} else {
+		putU64(data, offCmdOffset, 0)
+		putU64(data, offCmdCapacity, 0)
+		putU64(data, offRespOffset, 0)
+		putU64(data, offRespCapacity, 0)
+	}
 	if err := msync(data); err != nil {
 		syscall.Munmap(data)
 		f.Close()
 		return nil, err
 	}
-	return &Writer{path: path, f: f, data: data, slotCap: stride - SlotHeaderSize}, nil
+	return &Writer{path: path, f: f, data: data, slotCap: stride - SlotHeaderSize,
+		cmdRing: cmdRing, respRing: respRing}, nil
 }
+
+// CommandsEnabled 返回本 arena 是否启用了命令环。
+func (w *Writer) CommandsEnabled() bool { return w.cmdRing != nil }
+
+// SlotCount 返回 arena 的 slot 数（命令发布轮转用）。
+func (w *Writer) SlotCount() uint64 {
+	return binary.LittleEndian.Uint64(w.data[offSlotCount:])
+}
+
+// CommandRing 返回请求环（未启用返回 nil）。
+func (w *Writer) CommandRing() *Ring { return w.cmdRing }
+
+// ResponseRing 返回结果环（未启用返回 nil）。
+func (w *Writer) ResponseRing() *Ring { return w.respRing }
 
 // Publish 把一份 Snapshot v2 二进制写入 slot 并原子发布。
 //

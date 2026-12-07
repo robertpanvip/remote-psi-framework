@@ -9,7 +9,9 @@
 
 定位（与 docs/02 分层一致）：
 - 数据通道：arena 内 slot（Go 写 → Java 读，零复制）
-- 命令通道：**尚未实现**（第二阶段 SPSC ring buffer），语义 RPC 仍走 TCP
+- 命令通道：arena 尾部一对 SPSC 字节环（Java 写请求 → Go 读执行 → Go 写结果，
+  见 §4.2）；payload 复用既有 line-JSON 命令协议（零新协议），带超时（R33 修复）。
+  语义查询客户端当前仍走 TCP（命令环只承载 CHANGE_DOCUMENT/PING/QUERY 等文档命令）
 
 ## 2. Arena 布局（`runtime-go/shm/arena.go` ↔ `runtime-kotlin/.../shm/ShmArenaReader.java`）
 
@@ -26,8 +28,14 @@
 │   56 publishEpoch       每次发布 +1（原子写）
 │   64 serverPid
 │   72 heartbeatUnixMs
+│   80 cmdOffset          (请求环绝对偏移；0=未启用命令，-commands 模式 >0)
+│   88 cmdCapacity        (请求环 data 字节数，2 的幂)
+│   96 respOffset         (结果环绝对偏移)
+│   104 respCapacity      (= cmdCapacity)
 ├── slots[i]              slotHeader(64B: epoch/snapshotID/dataSize/refCount@24)
 │                         + Snapshot v2 原始二进制 (dataSize)
+├── requestRing           命令模式追加：header(16B head/tail) + data[cmdCapacity]
+└── responseRing          header(16B head/tail) + data[cmdCapacity]
 ```
 
 ## 3. 发布协议（防撕裂读，双检查点）
@@ -73,11 +81,35 @@ direct ByteBuffer 的 int 坐标单位是**字节**（不是元素索引）；`g
   `shm-arena`（配置 `arenaPath`）；`openDocument` 等首次发布，`requestSnapshot`
   等 epoch 前进后返回新 Source，身份校验（docId/dv/snapshotId）与过期丢弃
   完全复用 Session 状态机。
-- **边界**：`updateDocument`（文本写回）明确抛 UnsupportedOperationException——
-  命令通道（SPSC ring）尚未实现；arena 为单文档；`fullText` 参数不参与发布
-  （权威文本由 server 侧决定）。
+- **边界**：arena 为单文档；`fullText` 参数不参与发布（权威文本由 server 侧决定）。
 
-## 5. 验证（`integration/verify_shm.py`，17 项全绿）
+## 4.2 SPSC 命令环（第二阶段第 ② 步）
+
+arena 尾部可选追加一对**无锁 SPSC 字节环**（`-commands` 模式启用）：
+
+```
+Java(Adapter)  ──写 requestRing──▶  Go(shmserver 命令循环)
+Java(Adapter)  ◀──写 responseRing──  Go(应用 edits→重解析→Publish 新代)
+```
+
+- **布局**：`ring = header(16B: head u64 + tail u64) + data[cap]`（cap 为 2 的幂）。
+  head 由 producer 独占 store、consumer load-acquire；tail 反之。单生产者单消费者
+  → 零 CAS 竞争、零进程内锁（崩溃后无锁泄漏，对照锁方案的死锁风险）。
+- **帧格式**：`[u32 payloadLen][u32 flags][u64 requestId][payload]`，可跨 data 末尾
+  环绕两段读写；payload = line-JSON（与 documentserver 既有命令契约完全一致）。
+- **命令集**（预注册，拒绝未知 op）：`PING` / `QUERY_DOCUMENT` / `OPEN_DOCUMENT` /
+  `CHANGE_DOCUMENT`（UTF-16 edits → ApplyTextEdits → tree.Parse → snapshot.Build →
+  Publish 新代，响应带 version/snapshotId/activeSlot/nodeId 复用统计）/ `SHUTDOWN`。
+- **超时语义（修复 R33）**：`ShmCommandChannel.call(cmd, timeoutMs)` 带 deadline，
+  后端挂起/崩溃时抛 IOException，**绝不永久阻塞**（对比 TcpRpcChannel.readLine
+  无超时）。SIGSTOP server 后 Java call 在 timeoutMs 内超时、SIGCONT 后恢复，
+  已由 `verify_shm_cmd.py` 实测。
+- **数据面与命令面分离**：data ring 只传命令/结果，Snapshot 数据仍走 slot 零复制 mmap；
+  `updateDocument` 发命令后等 epoch 前进，descriptor 从新代构造，身份校验与过期
+  丢弃完全复用 `RemotePsiSession` 状态机。
+- **背压**：环满时 producer 退避 yield（不丢命令）；响应环满时 Go 退避重试。
+
+## 5. 验证（`integration/verify_shm.py` 17 项 + `verify_shm_cmd.py` 15 项）
 
 | 场景 | 内容 |
 |---|---|
@@ -87,21 +119,28 @@ direct ByteBuffer 的 int 坐标单位是**字节**（不是元素索引）；`g
 | 4 孤儿清理 | 崩溃残留 arena 可被管理方回收；正常退出自动 unlink |
 | 5 旧代不可变性（平台测试） | 旧 Reader pin 住 slot，连续 8 次换代后旧代 snapshotId/文本完全不变 |
 
+命令环验证（`verify_shm_cmd.py`，15 项全绿）：PING 往返、CHANGE_DOCUMENT 换代 +
+权威文本更新、snapshotId 递增、version 单调拒绝、未知 op 拒绝、**SIGSTOP 超时
+（R33）/SIGCONT 恢复**、SHUTDOWN 正常 unlink、崩溃后 call 超时 + 孤儿清理。
+平台测试 `testCommandChannelDrivesUpdateDocument` 在真实 IDEA 2026.2 验证命令环
+驱动的 `updateDocument` → 新代 → PSI 文本含 Go 权威编辑。
+
 ## 6. 当前边界（诚实标注）
 
 - **Linux-only**：Windows 需内存映射文件方案（不能删打开中的文件 → arena
   预留 + `DELETE_ON_CLOSE`），未实现未验证。
-- **命令通道未实现**：语义操作仍走 TCP；`updateDocument` 在 shm runtime 中
-  明确失败；SPSC ring 是下一阶段。
+- **命令环单文档、单消费者**：一个 arena 一个文档；请求/结果环各一个消费者线程
+  （shmserver 单 goroutine 串行 dispatch）。多文档路由、并发命令需后续设计。
+- **语义查询仍走 TCP**：命令环当前承载文档命令；resolve/findUsages/rename 等仍走
+  TcpSemanticRpcClient（其无超时 KNOWN-ISSUE 见 R33，命令环通道本身已带超时）。
 - **pin 泄漏风险（R37）**：旧 PSI 长期不释放 → 对应 slot 被永久 pin；
   64 slot 耗尽后 server 等待（不静默覆写）。旧代显式释放（租约回收）
-  机制需要在命令通道阶段补齐。
+  机制尚未补齐。
 - **MSYNC 落盘**：shm 场景 fsync 语义上近似无用（掉电共享内存不持久），
-  当前保留 msync 是为了复用崩溃测试的确定性；第二阶段评估去掉。
+  当前保留 msync 是为了复用崩溃测试的确定性。
 
 ## 7. 下一阶段计划
 
-1. SPSC Command Ring（Java→Go 命令 / Go→Java 结果），复用现有预注册命令契约，
-   顺带解决 R33（语义 RPC 无超时）；`updateDocument` 走命令通道
-2. 旧代显式释放与 pin 回收（R37），避免长期运行 slot 耗尽
+1. 旧代显式释放与 pin 回收（R37），避免长期运行 slot 耗尽
+2. 命令环承载语义 RPC（resolve/findUsages/rename），统一通道并解决 R33 的语义侧
 3. Windows 内存映射文件方案（arena 预留 + `DELETE_ON_CLOSE`）

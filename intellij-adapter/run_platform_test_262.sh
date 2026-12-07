@@ -51,11 +51,20 @@ mkdir -p "$SNAP_DIR"
 # -continuous 覆盖 IDEA 平台启动时间——启动本身 >> 10s，固定代会在测试运行前发布完）。
 # 退出时 trap 清理进程与 arena，保证重复执行可复现。
 SHM_ARENA=/dev/shm/remotepsi-platform-$$
+# 命令环测试专用 arena（-commands 模式，与 -continuous 自动发布互斥）
+SHM_CMD_ARENA=/dev/shm/remotepsi-platform-cmd-$$
 (cd "$ROOT/runtime-go" && go build -o "$ART/shmserver" ./cmd/shmserver)
 "$ART/shmserver" -arena "$SHM_ARENA" -gens 1 -interval 400 -continuous -slots 64 \
   -snapshot-base 9500 -document 9300 >"$ART/shmserver.log" 2>&1 &
 SHM_PID=$!
-cleanup_shm() { kill "$SHM_PID" 2>/dev/null; wait "$SHM_PID" 2>/dev/null; rm -f "$SHM_ARENA"; }
+"$ART/shmserver" -arena "$SHM_CMD_ARENA" -commands -slots 8 -cmd-ring 65536 \
+  -snapshot-base 9600 -document 9400 >"$ART/shmserver-cmd.log" 2>&1 &
+SHM_CMD_PID=$!
+cleanup_shm() {
+  kill "$SHM_PID" 2>/dev/null; wait "$SHM_PID" 2>/dev/null
+  kill "$SHM_CMD_PID" 2>/dev/null; wait "$SHM_CMD_PID" 2>/dev/null
+  rm -f "$SHM_ARENA" "$SHM_CMD_ARENA"
+}
 trap cleanup_shm EXIT
 "$ROOT/integration/gowriter" -src 'func 加法(甲, 乙) { return 甲; }' -out "$SNAP_DIR" \
   -session 1 -document 100 -tree 1001 -snapshot 5001 -version 1 >/dev/null
@@ -98,6 +107,7 @@ if ! "$JDK/bin/javac" -cp "$CP" -d "$OUT" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/runtime/SnapshotSource.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmArenaReader.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmSnapshotSource.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmCommandChannel.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/shm/ShmRemoteRuntime.java" \
   "$HERE"/src/main/java/dev/remotepsi/psi/*.java >"$OUT/compile-main.log" 2>&1; then
   cat "$OUT/compile-main.log"; echo "[error] 适配层编译失败"; exit 3
@@ -153,6 +163,7 @@ JAVA_OPTS+=(
   -Dremote.psi.snapshot.dir="$SNAP_DIR/consistency"
   -Dremote.psi.phase8.snapshots="$PHASE8_SNAPS"
   -Dremote.psi.shm.arena="$SHM_ARENA"
+  -Dremote.psi.shm.cmd.arena="$SHM_CMD_ARENA"
 )
 # 用 @argfile 传递超长 classpath（jar 数 > 500 时命令行超限）
 ARGFILE="$OUT/java-args.txt"
