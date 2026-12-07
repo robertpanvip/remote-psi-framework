@@ -1,0 +1,103 @@
+{
+  "sessionId": 1,
+  "documentId": 100,
+  "treeId": 1001,
+  "snapshotId": 6003,
+  "version": 90,
+  "languageId": 1,
+  "parserVersion": 1,
+  "sourceLenBytes": 37,
+  "sourceUtf16Length": 27,
+  "rootNodeId": 9225330313608190328,
+  "nodes": [
+    {
+      "nodeId": 9225330313608190328,
+      "typeId": 1,
+      "name": "",
+      "flags": 0,
+      "parentId": 0,
+      "startUtf16": 0,
+      "endUtf16": 27,
+      "startByte": 0,
+      "endByte": 37
+    },
+    {
+      "nodeId": 4629124509969878365,
+      "typeId": 2,
+      "name": "加法",
+      "flags": 2,
+      "parentId": 9225330313608190328,
+      "startUtf16": 0,
+      "endUtf16": 27,
+      "startByte": 0,
+      "endByte": 37
+    },
+    {
+      "nodeId": 15895975531080626999,
+      "typeId": 3,
+      "name": "",
+      "flags": 0,
+      "parentId": 4629124509969878365,
+      "startUtf16": 7,
+      "endUtf16": 8,
+      "startByte": 11,
+      "endByte": 12
+    },
+    {
+      "nodeId": 7555108578170383717,
+      "typeId": 4,
+      "name": "甲",
+      "flags": 3,
+      "parentId": 15895975531080626999,
+      "startUtf16": 8,
+      "endUtf16": 9,
+      "startByte": 12,
+      "endByte": 15
+    },
+    {
+      "nodeId": 9336737219461965572,
+      "typeId": 4,
+      "name": "乙",
+      "flags": 3,
+      "parentId": 15895975531080626999,
+      "startUtf16": 11,
+      "endUtf16": 12,
+      "startByte": 17,
+      "endByte": 20
+    },
+    {
+      "nodeId": 16002650225087030129,
+      "typeId": 5,
+      "name": "",
+      "flags": 0,
+      "parentId": 4629124509969878365,
+      "startUtf16": 14,
+      "endUtf16": 15,
+      "startByte": 22,
+      "endByte": 23
+    },
+    {
+      "nodeId": 6661969741006597446,
+      "typeId": 6,
+      "name": "",
+      "flags": 0,
+      "parentId": 16002650225087030129,
+      "startUtf16": 16,
+      "endUtf16": 22,
+      "startByte": 24,
+      "endByte": 30
+    },
+    {
+      "nodeId": 8993087754795951525,
+      "typeId": 7,
+      "name": "甲",
+      "flags": 3,
+      "parentId": 6661969741006597446,
+      "startUtf16": 23,
+      "endUtf16": 24,
+      "startByte": 31,
+      "endByte": 34
+    }
+  ],
+  "snapshotPath": "/workspace/remote-psi/integration/snapshots-phase8/snapshot-6003.bin"
+}

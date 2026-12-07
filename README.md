@@ -1,0 +1,138 @@
+# Remote PSI Runtime
+
+跨语言、跨进程的 IntelliJ PSI 接入框架：Go/Rust 语言引擎通过不可变共享内存快照向 IntelliJ 提供 PSI，Kotlin 作为适配层，高频属性访问零 RPC。
+
+## 📋 交付物：技术调研 + Phase 1-8 可验证项 + R21 + 协议 v2 多语言地基 + TypeScript 7 / tsgo + 方案 A 完整 PSI 集成
+
+本项目当前完成**技术可行性验证 + 架构设计 + Phase 1 共享内存原型 + Phase 2 查询索引 + Phase 3 Remote PSI 适配层 + Phase 4 真实 IDE 集成门控 + Phase 5 Snapshot 版本与生命周期 + Phase 6 Document 增量同步 + Phase 7 语义 RPC + R21 VFS/EP 插件集成 + 协议 v2 多语言地基 + Phase 8 Linux 可验证项（分段 mmap / 多文件并发隔离）+ TypeScript 7 / tsgo 桥接 + 方案 A 完整 PSI 集成（语法高亮/结构视图/括号匹配/查找引用/文档/图标/重命名/Document 闭环，均基于真实 IntelliJ SDK / 真实跨进程验证）**。项目定位为独立 **Remote PSI Framework**，Go 只是第一个 Runtime 实现。所有结论基于真实源码核对与可运行原型实测，非理论推断。
+
+### 文档（`docs/`）
+
+| 文件 | 内容 |
+|---|---|
+| [01-技术可行性报告.md](docs/01-技术可行性报告.md) | 核心结论、环境偏差披露、PSI 源码分析、三个优先问题回答、修正建议 |
+| [02-最终架构图.md](docs/02-最终架构图.md) | C4 架构、数据流、身份模型、线程模型 |
+| [03-二进制协议定义.md](docs/03-二进制协议定义.md) | ABI v2：Header 136B（含 languageId/parserVersion）/ NodeRecord 64B、校验规则、UTF 转换、多语言地基 |
+| [04-Snapshot生命周期设计.md](docs/04-Snapshot生命周期设计.md) | 状态机、租约、异常恢复、不可变性 |
+| [05-Kotlin-PSI适配设计.md](docs/05-Kotlin-PSI适配设计.md) | Light PSI 路线、类结构、方法清单、兼容性边界 |
+| [06-Windows共享内存原型.md](docs/06-Windows共享内存原型.md) | Windows 设计（⚠️ 环境受限未实测） |
+| [07-风险清单.md](docs/07-风险清单.md) | 18 项风险，标注等级/状态/缓解 |
+| [08-性能与验证数据.md](docs/08-性能与验证数据.md) | 真实跨进程测试与性能数据 |
+| [09-分阶段实施计划.md](docs/09-分阶段实施计划.md) | Phase 1-8 计划与当前进度（Phase 1-7 完成，Phase 8 部分完成） |
+| [10-PSI完整集成边界.md](docs/10-PSI完整集成边界.md) | 方案 A 完整 PSI 集成范围、已实现 EP、不支持清单（折叠/ASTNode/stub 等） |
+
+### 代码
+
+```
+runtime-go/          Go 语言引擎侧
+  snapshot/          protocol.go(ABI) + builder.go(原子发布/UTF16) + 测试
+  tree/              解析器 + 稳定 Node ID + 测试
+  lifecycle/         Registry(版本/租约/乱序/超时/崩溃恢复) + 单测（Phase 5）
+  document/          TextEdit UTF-16→UTF-8 应用器 + 单测（Phase 6）
+  semantic/          符号表 + Resolve/FindUsages/Rename + 单测（Phase 7）
+  tsgo/              TypeScript 7 / tsgo 桥接（LSP 仅在 Go 进程内部，IDEA 不感知）
+  cmd/gowriter/      跨进程测试的 Go writer 进程
+  cmd/lifecycleserver/  Phase 5 控制面独立进程(line-JSON 通道)
+  cmd/documentserver/   Phase 6 文档同步独立进程(line-JSON 通道)
+  cmd/semanticserver/   Phase 7 语义 RPC 独立进程(本地 TCP)
+  cmd/tsgoserver/       TypeScript 7 / tsgo 桥接独立进程(本地 TCP)
+  cmd/bench/         性能基准
+runtime-kotlin/      Java/Kotlin 侧
+  src/main/java/.../reader/  SnapshotReader.java(只读分段mmap+校验+nodeId索引+findElementAt二分)
+                             Main.java + QueryTest.java + QueryBench.java
+  src/main/java/.../lifecycle/  Json + ControlChannel + SnapshotLifecycle + LifecycleTest（Phase 5）
+  src/main/java/.../document/   TextEdit + DocumentMirror + DocumentSyncClient + DocumentSyncTest（Phase 6）
+  src/main/java/.../semantic/   TcpRpcChannel + TcpSemanticRpcClient + SemanticRpcTest（Phase 7）
+intellij-adapter/    Remote PSI 适配层（Phase 3-7 + R21 完成）
+  src/main/java/.../psi/  RemotePsiElement/File/Named/Reference/Factory/Manager + VFS/EP 扩展 + SemanticRpcClient + 诊断/补全
+  src/main/resources/META-INF/plugin.xml  fileTypeFactory + lang.fileViewProviderFactory + gotoDeclarationHandler（R21）
+  src/test/java/.../psi/  PsiAdaptersTest(21断言) + TestPsiManager + RemotePsiPlatformTest + DocumentWriteTest + VfsPluginTest + Phase8ConcurrencyTest(真实IDE 共15测试)
+  build_and_test.sh         Phase 3 真实 SDK 编译 + 21 断言一键脚本
+  run_platform_test.sh      真实插件加载 + PlatformTestCase 一键脚本(OK 14 tests)
+integration/         跨进程集成测试（真实双进程）
+  run_integration.sh         一键测试（Phase 1 + Phase 2）
+  run_phase5.sh              Phase 5 生命周期一键测试（Go server + Java client，24 断言）
+  run_phase6.sh              Phase 6 文档同步一键测试（Go documentserver + Java client，17 断言）
+  run_phase7.sh              Phase 7 语义 RPC 一键测试（Go TCP server + Java client，13 断言 + 性能对照）
+  run_phase8.sh              Phase 8 分段 mmap 一键测试（强制小窗口 + 默认窗口，3 组跨进程用例）
+  run_tsgo.sh                TypeScript 7 / tsgo 桥接端到端验收（诊断/跳转/重命名/补全 + 时延）
+  verify_cross_process.py    Phase 1 双端比对器
+  verify_phase2.py            Phase 2 查询比对器
+  fetch_idea_sdk.py          ideaIC SDK 并发下载器（IDEA_VERSION 环境变量选版本，默认 2026.2）
+```
+
+## 🚀 运行验证
+
+```bash
+# Go 单元测试（协议/ID稳定性/UTF16）
+cd runtime-go && go test ./...
+
+# 跨进程集成测试（Go writer + Java reader 两个独立进程）
+cd integration && bash run_integration.sh
+
+# Phase 3：Remote PSI 适配层（需先下载 ideaIC SDK 并解压 lib/*.jar）
+cd intellij-adapter && bash build_and_test.sh    # 21 passed, 0 failed
+
+# Phase 4/5/7/R21/Phase8 平台层：真实 IntelliJ Platform 插件加载 + 集成测试（非 mock）
+# 版本基线：IntelliJ IDEA 2026.2 (build 262) + JDK 25（plugin.xml since-build=262，仅支持 2026.2+）
+cd intellij-adapter && bash run_platform_test_262.sh  # OK (22 tests, 真实 IDEA 2026.2 + JDK25：生命周期 + WriteCommand 回写 + VFS/导航 + 8文件并发隔离 + 方案A 高亮/结构视图/括号/查找引用/文档/图标/重命名/Document闭环)
+# 历史：run_platform_test.sh 为 2023.3 (233) 版本，自基线切换后仅作参考（233 无法再安装 since-build=262 的插件）
+
+# Phase 5：Snapshot 版本与生命周期（Go lifecycleserver + Java client 两独立进程）
+cd integration && bash run_phase5.sh             # 24 passed, 0 failed
+
+# Phase 6：Document 增量同步（Go documentserver + Java client 两独立进程）
+cd integration && bash run_phase6.sh             # 17 passed, 0 failed
+
+# Phase 7：语义 RPC（Go TCP server + Java client 两独立进程）
+cd integration && bash run_phase7.sh             # 13 passed, 0 failed + 性能对照
+
+# Phase 8：分段 mmap（Go writer + Java reader 两独立进程，强制小窗口）
+cd integration && bash run_phase8.sh             # 3 组跨进程用例全通过
+
+# TypeScript 7 / tsgo 桥接端到端（Go tsgoserver + Java client + tsc --lsp --stdio）
+cd integration && bash run_tsgo.sh               # 15 passed, 0 failed + 四类能力时延
+
+# 后端可插拔：同一脚本零改动切换 tsrs（TypeScript 7 的 Rust 移植）后端
+TSGO_TSC=/path/to/tsrs bash run_tsgo.sh          # 已实测 15 passed, 0 failed（docs/08 §5.11）
+```
+
+预期输出：`全部跨进程集成测试通过`、Phase 3 `21 passed, 0 failed`、平台 `OK (22 tests)`、Phase 5 `24 passed`、Phase 6 `17 passed`、Phase 7 `13 passed`、Phase 8 `3 组跨进程用例全通过`、tsgo 端到端 `15 passed, 0 failed`。
+
+## ⚠️ 环境偏差（如实披露）
+
+| 方案假设 | 实际 |
+|---|---|
+| 现有仓库 | `/workspace` 为空，非 git 仓库 → 从零搭建 |
+| 第一版 Windows | Ubuntu 24.04/Linux → Windows **未实测**，仅静态设计 |
+| Java 21 | Java 20 → `FileChannel.map` API 一致，原型无实质影响 |
+
+这三点是交付前置阻塞项，详见 [01-技术可行性报告.md](docs/01-技术可行性报告.md) §1 与 [07-风险清单.md](docs/07-风险清单.md) R12。
+
+## ✅ 已验证的关键假设
+
+1. Go 与 Java 作为**独立进程**通过 mmap 共享不可变 Snapshot，8 节点双端逐字段一致。
+2. UTF-8/UTF-16 偏移转换（含中文）交叉验证通过。
+3. Node ID 在增量编辑（插入空格/表达式）中稳定，改名才变。
+4. 不可变 Snapshot 多版本共存、Go 崩溃后可读、损坏文件被拒绝。
+5. 协议层 build/scan 近似线性：350 万节点 scan 仅 78ms。
+6. **Phase 2**：nodeId O(1) 反查（7 万节点较线性加速 5.9 万倍）、findElementAt 二分（28 个偏移逐点验证通过）。
+7. **Phase 3**：Remote PSI 适配层用真实 IntelliJ 2023.3.8 SDK（非 mock）编译通过，21 项 PSI 行为断言全绿；实测发现并修复根节点对象身份 bug。
+8. **Phase 4 门控通过**：真实 `PsiManagerImpl` 环境下 `PsiTreeUtil`/`PsiElementVisitor`/`areElementsEquivalent`/`getName` 全部通过——Light PSI 满足基础 PSI 消费，无需 Kotlin 重建 AST。实测修复 `RemoteLanguage` 重复注册 bug。
+9. **Phase 5 生命周期通过**：Go 控制进程 + Java 客户端两独立进程下，Lease 归零回收、乱序丢弃、会话心跳超时清理、孤儿 `.tmp` 清理且 `.bin` 保留、8 线程并发读取一致（24 项全绿）；适配层释放 Snapshot 后 PSI `isValid()` 变 false，平台回归 `OK (7 tests)`。
+10. **Phase 6 文档同步通过**：Go documentserver + Java 客户端两独立进程下，TextEdit 的 UTF-16→UTF-8 映射与 Java 原生 UTF-16 应用结果逐字节一致（ASCII/中文/emoji）；version 严格递增、乱序/越界被拒；插入表达式 nodeId 复用 8/8；大文件 32001 节点解析+构建+发布 41ms、连续 20 步编辑平均 78ms/步（17 项全绿）。
+11. **Phase 7 语义 RPC 通过**：本地 TCP 通道下 RESOLVE/FIND_USAGES/RENAME 正确；异步预取 + 缓存查表使 `resolve()` 零网络零阻塞；过期结果丢弃；TextEdit 经真实 `WriteCommandAction` 回写 Document（中文/emoji 偏移正确，平台 OK 10 tests）。性能对照（N=200）：逐节点 RPC P50=66µs/P99=259µs、批量均摊 ~3µs、本地缓存 P50=0µs（13 项全绿）。
+12. **R21 VFS/EP 集成通过**：真实 IDE 从 `plugin.xml` 加载 fileTypeFactory、`lang.fileViewProviderFactory`、gotoDeclarationHandler；物理 `.rpsi` 文件绑定 Snapshot 后，`PsiManager.findFile` 返回远程 PSI（内容/VFS 一致、双文件隔离），声明导航 EP 返回缓存解析目标（平台 OK 14 tests）。实测确认 `LanguageFileType` 必须按 `lang.fileViewProviderFactory` 注册，且 VFS Provider 必须继承 `AbstractFileViewProvider`。
+13. **协议 v2 / 多语言地基通过**：Header 追加 `languageId`/`parserVersion`/`reserved`（120B→136B，原字段偏移不变）；语言身份入 Header 而非 `typeId`，保证同一棵树 nodeId 派生与语言无关（Go 专项测试+跨进程比对均验证）；`typeId` 降级为语言内局部，Java 改为按 `(languageId, typeId)` 的 `TypeDispatch` 分派。修复真实 bug：`RemotePsiFactory` 旧 typeId 常量漂移（IDENTIFIER=4/PARAMETER=5/RETURN=7 与实际值不符，靠 named 标志兜底未暴露），已逐值对齐 Go。全量回归：Go 全绿、Phase 1-7 集成、平台 OK 14 tests（当时）。
+14. **Phase 8 分段 mmap 通过**：`SnapshotReader` 改为多个只读 `MappedByteBuffer` 窗口；40B/512B 强制小窗口下 Go writer + Java reader 跨进程双端字段、UTF-16 偏移、nodeId O(1) 反查和 `findElementAt` 二分全部一致，默认单窗口路径不回归。**未真实生成 >2GB 文件**，验证的是跨段读取逻辑。
+15. **Phase 8 多文件并发隔离通过**：真实 IDE 中 8 个 Snapshot 绑定 8 个物理 `.rpsi` 文件，8 线程 × 12 轮并发 `PsiManager.findFile`，平台缓存身份/文本/VFS/语言/命名元素/隔离性一致；平台回归 `OK (15 tests)`。
+16. **TypeScript 7 / tsgo 桥接通过**：Go 后端进程内部拉起 `tsc --lsp --stdio`，对外仍只发布 Snapshot + 语义 RPC；Java 客户端端到端验证诊断（TS2322/TS2304/TS1003）、声明跳转、重命名（3 处 TextEdit）、补全候选（`sum.` -> toString/toFixed 等）全部准确，并统计四类能力时延。IDEA 侧仍只消费 PSI，不感知 LSP。另实测 tsrs（Rust 移植）后端：零代码改动仅换二进制，同一套 15 断言全过，证明 Runtime 可插拔。
+17. **方案 A 完整 PSI 集成通过**：保持 Light PSI，用平台 EP + Snapshot 本地词法补齐可感知功能——语法高亮（`lang.syntaxHighlighterFactory`，UTF-16 token 与中文源文本逐字符一致）、结构视图（`lang.psiStructureViewFactory`）、括号匹配（`lang.braceMatcher`）、查找引用（`lang.findUsagesProvider`）、悬停文档（`lang.documentationProvider`）、文件图标（`fileIconProvider`）、重命名（`renamePsiElementProcessor`，WriteCommand 应用 TextEdit）、Document 闭环（`getDocument()` + 文本同步 + 编辑版本跟踪）。全部零 RPC/EDT 不阻塞，平台回归 `OK (22 tests)`。不支持清单见 `docs/10`。
+
+## 🔜 下一步
+
+**Phase 8 剩余项**：真实 >2GB 文件端到端、Windows Named Pipe、Windows+Java21 真机回归（交付前置）、多项目隔离。Phase 8 Linux 可验证项（分段 mmap、多文件并发隔离）已完成。
+**tsgo 桥接剩余项**：tsgo LSP 仅在 Go 后端进程内部；IDEA 侧诊断/补全已接 Annotator/CompletionContributor，但真实 UI 编辑操作自动化未做；tsgo 官方 Go API 尚未稳定，本桥接只依赖外部 LSP 协议。
+**方案 A 剩余项**：折叠（`FoldingDescriptor` 强制非 null ASTNode，Light PSI 无 AST，明确不支持）、PsiViewer 原生树、本地 stub index、依赖 ASTNode 的任意 API、tsgo hover 语义文档——见 `docs/10` 不支持清单。
+**诚实边界**：Go 侧当前为全量重解析 + 稳定 ID 复用，语法感知的增量重解析列为后续；纯共享内存无法计算语义（需 Go 符号表），本地缓存仅代表「预取后零网络」路径；R21 已打通 `PsiManager.findFile` 与声明导航；编辑闭环只保证 Document 可用/文本一致/变更可观测，真正的 Go 重解析由上层控制通道（Phase 5/6 原语）负责；依赖 ASTNode 的 API 明确不可用（R1）。
+在真实 Windows + Java 21 环境完成 Phase 1 回归之前，不宣称"第一版支持 Windows"。

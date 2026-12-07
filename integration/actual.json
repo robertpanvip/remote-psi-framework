@@ -1,0 +1,24 @@
+{
+  "sessionId": 1,
+  "documentId": 100,
+  "treeId": 1001,
+  "snapshotId": 6003,
+  "version": 90,
+  "languageId": 1,
+  "parserVersion": 1,
+  "segmentSize": 1073741824,
+  "segmentCount": 1,
+  "nodeCount": 8,
+  "sourceUtf8Bytes": 37,
+  "sourceText": "func 加法(甲, 乙) { return 甲; }",
+  "nodes": [
+    {"nodeId": -9221413760101361288, "typeId": 1, "name": "", "parentId": 0, "startUtf16": 0, "endUtf16": 27, "startByte": 0, "endByte": 37, "utf16Verified": true, "text": "func 加法(甲, 乙) { return 甲; }"},
+    {"nodeId": -9110006854247586044, "typeId": 4, "name": "乙", "parentId": -2550768542628924617, "startUtf16": 11, "endUtf16": 12, "startByte": 17, "endByte": 20, "utf16Verified": true, "text": "乙"},
+    {"nodeId": -2550768542628924617, "typeId": 3, "name": "", "parentId": 4629124509969878365, "startUtf16": 7, "endUtf16": 8, "startByte": 11, "endByte": 12, "utf16Verified": true, "text": "("},
+    {"nodeId": -2444093848622521487, "typeId": 5, "name": "", "parentId": 4629124509969878365, "startUtf16": 14, "endUtf16": 15, "startByte": 22, "endByte": 23, "utf16Verified": true, "text": "{"},
+    {"nodeId": 4629124509969878365, "typeId": 2, "name": "加法", "parentId": -9221413760101361288, "startUtf16": 0, "endUtf16": 27, "startByte": 0, "endByte": 37, "utf16Verified": true, "text": "func 加法(甲, 乙) { return 甲; }"},
+    {"nodeId": 6661969741006597446, "typeId": 6, "name": "", "parentId": -2444093848622521487, "startUtf16": 16, "endUtf16": 22, "startByte": 24, "endByte": 30, "utf16Verified": true, "text": "return"},
+    {"nodeId": 7555108578170383717, "typeId": 4, "name": "甲", "parentId": -2550768542628924617, "startUtf16": 8, "endUtf16": 9, "startByte": 12, "endByte": 15, "utf16Verified": true, "text": "甲"},
+    {"nodeId": 8993087754795951525, "typeId": 7, "name": "甲", "parentId": 6661969741006597446, "startUtf16": 23, "endUtf16": 24, "startByte": 31, "endByte": 34, "utf16Verified": true, "text": "甲"}
+  ]
+}

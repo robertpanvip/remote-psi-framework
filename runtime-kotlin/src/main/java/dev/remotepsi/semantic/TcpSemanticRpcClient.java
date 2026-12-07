@@ -1,0 +1,357 @@
+package dev.remotepsi.semantic;
+
+import dev.remotepsi.lifecycle.Json;
+import dev.remotepsi.psi.SemanticRpcClient;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * 异步语义 RPC 客户端（Phase 7）。
+ *
+ * <p>架构约束落实：
+ * <ul>
+ *   <li>真实网络 I/O 在后台线程池执行，resolve() 只查本地缓存立即返回——绝不阻塞 EDT/Read Action。</li>
+ *   <li>后台预取 {@link #prefetchResolve(long[])} 的结果按 (snapshotId, version) 缓存；
+ *       结果携带的版本与当前不一致时丢弃（过期结果不污染）。</li>
+ *   <li>rename/findUsages 走异步调用，返回 CompletableFuture，由调用方在合适线程消费。</li>
+ * </ul>
+ */
+public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoCloseable {
+    private final TcpRpcChannel channel;
+    private final long documentId;
+    private final ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "remote-psi-rpc");
+        t.setDaemon(true);
+        return t;
+    });
+
+    // 当前 Snapshot 版本（由 Java 侧在切换 Snapshot 时更新）
+    private volatile long snapshotId;
+    private volatile long version;
+    // tsgo 桥接的文档 URI；null 时退化为 toy 语义通道行为
+    private volatile String uri;
+
+    // resolve 缓存：nodeId(位模式) -> 目标 nodeId；仅缓存与当前版本一致的结果
+    private final ConcurrentHashMap<Long, Long> resolveCache = new ConcurrentHashMap<>();
+    private final AtomicLong staleDiscarded = new AtomicLong();
+    // 诊断缓存：uri -> (snapshotId, version, diagnostics)
+    private final ConcurrentHashMap<String, DiagnosticsCacheEntry> diagnosticsCache = new ConcurrentHashMap<>();
+    // 补全缓存：uri -> offset -> items（只缓存当前 snapshot/version 的结果）
+    private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, CompletionItem[]>> completionCache =
+            new ConcurrentHashMap<>();
+
+    private static final class DiagnosticsCacheEntry {
+        final long snapshotId;
+        final long version;
+        final Diagnostic[] diagnostics;
+        DiagnosticsCacheEntry(long s, long v, Diagnostic[] d) {
+            this.snapshotId = s; this.version = v; this.diagnostics = d;
+        }
+    }
+
+    public TcpSemanticRpcClient(TcpRpcChannel channel, long documentId) {
+        this.channel = channel;
+        this.documentId = documentId;
+    }
+
+    /** 打开文档并建立符号表。 */
+    public void open(String source, long snapshotId, long version) throws IOException {
+        Map<String, Object> r = channel.call(Json.cmd("OPEN",
+                "documentId", documentId, "source", source,
+                "snapshotId", snapshotId, "version", version));
+        if (!Json.asBool(r.get("ok"))) throw new IOException("OPEN failed: " + r.get("error"));
+        this.snapshotId = snapshotId;
+        this.version = version;
+    }
+
+    /** 打开一个 tsgo 桥接文档（uri + Snapshot + LSP didOpen）。 */
+    public void openTsgo(String uri, String source, long snapshotId, long version) throws IOException {
+        Map<String, Object> r = channel.call(Json.cmd("OPEN_DOCUMENT",
+                "uri", uri, "text", source,
+                "documentId", documentId,
+                "snapshotId", java.lang.Long.toUnsignedString(snapshotId),
+                "version", version));
+        if (!Json.asBool(r.get("ok"))) throw new IOException("OPEN_DOCUMENT failed: " + r.get("error"));
+        this.uri = uri;
+        this.snapshotId = snapshotId;
+        this.version = version;
+        resolveCache.clear();
+        diagnosticsCache.clear();
+        completionCache.clear();
+    }
+
+    /** 当前 tsgo 桥接文档 URI（未设置返回 null）。 */
+    public String tsgoUri() { return uri; }
+
+    /** 当前 tsgo 桥接文档对应的 Snapshot 文件路径。 */
+    public String snapshotPathTsgo(String uri) throws IOException {
+        Map<String, Object> r = channel.call(Json.cmd("SNAPSHOT_PATH", "uri", uri));
+        if (!Json.asBool(r.get("ok"))) throw new IOException("SNAPSHOT_PATH: " + r.get("error"));
+        return String.valueOf(r.get("snapshotPath"));
+    }
+
+    /** 切换到新 Snapshot：更新版本并使旧缓存失效。 */
+    public void switchSnapshot(long snapshotId, long version) {
+        this.snapshotId = snapshotId;
+        this.version = version;
+        resolveCache.clear();
+        diagnosticsCache.clear();
+        completionCache.clear();
+    }
+
+    public long staleDiscardedCount() { return staleDiscarded.get(); }
+    public int cachedResolveCount() { return resolveCache.size(); }
+
+    /** 符号描述（供测试枚举 nodeId/定位引用与定义）。 */
+    public static final class Symbol {
+        public final long nodeId;
+        public final String name;
+        public final int kind; // 1=定义, 2=引用
+        Symbol(long nodeId, String name, int kind) {
+            this.nodeId = nodeId; this.name = name; this.kind = kind;
+        }
+    }
+
+    /** 同步获取符号表（测试/诊断用，非 PSI getter 路径）。 */
+    public java.util.List<Symbol> symbols() throws IOException {
+        Map<String, Object> r = channel.call(Json.cmd("SYMBOLS", "documentId", documentId));
+        if (!Json.asBool(r.get("ok"))) throw new IOException("SYMBOLS: " + r.get("error"));
+        java.util.List<Symbol> out = new ArrayList<>();
+        for (Object o : Json.asArray(r.get("symbols"))) {
+            Map<String, Object> sm = Json.asObject(o);
+            out.add(new Symbol(Json.asLong(sm.get("nodeId")),
+                    String.valueOf(sm.get("name")), (int) Json.asLong(sm.get("kind"))));
+        }
+        return out;
+    }
+
+    /**
+     * 后台预取一批引用的 resolve 结果。立即返回，不阻塞。
+     * 结果版本与调用时 snapshot 不一致 -> 丢弃并计数。
+     */
+    public CompletableFuture<Integer> prefetchResolve(long[] nodeIds) {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        final String uri = this.uri;
+        return CompletableFuture.supplyAsync(() -> {
+            if (uri != null) {
+                // tsgo 桥接：单次 RESOLVE（真实语义由 tsc/tsgo 提供）
+                int stored = 0;
+                for (long nodeId : nodeIds) {
+                    try {
+                        Map<String, Object> r = channel.call(Json.cmd("RESOLVE",
+                                "uri", uri,
+                                "nodeId", java.lang.Long.toUnsignedString(nodeId)));
+                        if (!Json.asBool(r.get("ok"))) throw new RuntimeException("RESOLVE: " + r.get("error"));
+                        if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                                || Json.asLong(r.get("version")) != expectedVer) {
+                            staleDiscarded.incrementAndGet();
+                            continue;
+                        }
+                        long target = Json.asLong(r.get("targetNodeId"));
+                        if (target != 0) { resolveCache.put(nodeId, target); stored++; }
+                    } catch (IOException e) { throw new RuntimeException(e); }
+                }
+                return stored;
+            }
+            StringBuilder b = new StringBuilder("{");
+            b.append("\"op\":\"BATCH_RESOLVE\"").append(",\"documentId\":").append(documentId);
+            b.append(",\"nodeIds\":[");
+            for (int i = 0; i < nodeIds.length; i++) {
+                if (i > 0) b.append(',');
+                b.append(java.lang.Long.toUnsignedString(nodeIds[i]));
+            }
+            b.append("]}");
+            Map<String, Object> r;
+            try { r = channel.call(b.toString()); }
+            catch (IOException e) { throw new RuntimeException(e); }
+            if (!Json.asBool(r.get("ok"))) throw new RuntimeException("BATCH_RESOLVE: " + r.get("error"));
+            long respSnap = Json.asLong(r.get("snapshotId"));
+            long respVer = Json.asLong(r.get("version"));
+            // 过期结果丢弃
+            if (respSnap != expectedSnap || respVer != expectedVer) {
+                staleDiscarded.incrementAndGet();
+                return 0;
+            }
+            List<Object> targets = Json.asArray(r.get("targets"));
+            int stored = 0;
+            for (int i = 0; i < nodeIds.length && i < targets.size(); i++) {
+                long target = Json.asLong(targets.get(i));
+                if (target != 0) { resolveCache.put(nodeIds[i], target); stored++; }
+            }
+            return stored;
+        }, pool);
+    }
+
+    /** 同步 resolve 接口：只查缓存，立即返回，零 RPC 零阻塞。 */
+    @Override
+    public Long resolve(long snapshotId, long documentVersion, long nodeId) {
+        // 过期校验：请求的 snapshot 与当前不一致 -> 视为无结果
+        if (snapshotId != this.snapshotId || documentVersion != this.version) return null;
+        return resolveCache.get(nodeId);
+    }
+
+    /** 异步 FindUsages。 */
+    public CompletableFuture<long[]> findUsagesAsync(long nodeId) {
+        final long expectedSnap = this.snapshotId;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Map<String, Object> r = channel.call(Json.cmd("FIND_USAGES",
+                        "documentId", documentId, "nodeId", java.lang.Long.toUnsignedString(nodeId)));
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("FIND_USAGES: " + r.get("error"));
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap) {
+                    staleDiscarded.incrementAndGet();
+                    return new long[0];
+                }
+                List<Object> usages = Json.asArray(r.get("usages"));
+                long[] out = new long[usages.size()];
+                for (int i = 0; i < usages.size(); i++) out[i] = Json.asLong(usages.get(i));
+                return out;
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    /** 异步 Rename：返回 Go 生成的 TextEdit[]（由调用方在 WriteCommand 中应用）。 */
+    public CompletableFuture<RenameEdits> renameAsync(long nodeId, String newName) {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        final String uri = this.uri;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Map<String, Object> r;
+                if (uri != null) {
+                    r = channel.call(Json.cmd("RENAME",
+                            "uri", uri,
+                            "nodeId", java.lang.Long.toUnsignedString(nodeId),
+                            "newName", newName));
+                } else {
+                    r = channel.call(Json.cmd("RENAME",
+                            "documentId", documentId,
+                            "nodeId", java.lang.Long.toUnsignedString(nodeId), "newName", newName));
+                }
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("RENAME: " + r.get("error"));
+                long respSnap = Json.asLong(r.get("snapshotId"));
+                long respVer = Json.asLong(r.get("version"));
+                List<TextEdit> edits = new ArrayList<>();
+                for (Object o : Json.asArray(r.get("edits"))) {
+                    Map<String, Object> em = Json.asObject(o);
+                    edits.add(new TextEdit(
+                            (int) Json.asLong(em.get("startUtf16")),
+                            (int) Json.asLong(em.get("endUtf16")),
+                            String.valueOf(em.get("replacement"))));
+                }
+                return new RenameEdits(respSnap, respVer, edits.toArray(new TextEdit[0]));
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    /** Rename 结果：携带版本信息，供调用方做过期校验。 */
+    public static final class RenameEdits {
+        public final long snapshotId;
+        public final long version;
+        public final TextEdit[] edits;
+        RenameEdits(long snapshotId, long version, TextEdit[] edits) {
+            this.snapshotId = snapshotId; this.version = version; this.edits = edits;
+        }
+        public boolean isStale(long curSnap, long curVer) {
+            return snapshotId != curSnap || version != curVer;
+        }
+    }
+
+    // ------- tsgo 诊断 / 补全（后台预取 + 本地缓存） -------
+
+    @Override
+    public CompletableFuture<Void> prefetchDiagnostics(String uri) {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Map<String, Object> r = channel.call(Json.cmd("DIAGNOSE", "uri", uri));
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("DIAGNOSE: " + r.get("error"));
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                        || Json.asLong(r.get("version")) != expectedVer) {
+                    staleDiscarded.incrementAndGet();
+                    return null;
+                }
+                List<Diagnostic> out = new ArrayList<>();
+                for (Object o : Json.asArray(r.get("diagnostics"))) {
+                    Map<String, Object> m = Json.asObject(o);
+                    out.add(new Diagnostic(
+                            (int) Json.asLong(m.get("startUtf16")),
+                            (int) Json.asLong(m.get("endUtf16")),
+                            (int) Json.asLong(m.get("severity")),
+                            String.valueOf(m.get("message")),
+                            m.get("code") == null ? "" : String.valueOf(m.get("code")),
+                            m.get("source") == null ? "" : String.valueOf(m.get("source"))));
+                }
+                diagnosticsCache.put(uri, new DiagnosticsCacheEntry(
+                        expectedSnap, expectedVer, out.toArray(new Diagnostic[0])));
+                return null;
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    @Override
+    public Diagnostic[] diagnose(long snapshotId, long version, String uri) {
+        DiagnosticsCacheEntry e = diagnosticsCache.get(uri);
+        if (e == null || e.snapshotId != snapshotId || e.version != version) return new Diagnostic[0];
+        return e.diagnostics;
+    }
+
+    @Override
+    public CompletableFuture<Void> prefetchCompletion(String uri, int offsetUtf16) {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Map<String, Object> r = channel.call(Json.cmd("COMPLETE",
+                        "uri", uri, "offsetUtf16", offsetUtf16));
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("COMPLETE: " + r.get("error"));
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                        || Json.asLong(r.get("version")) != expectedVer) {
+                    staleDiscarded.incrementAndGet();
+                    return null;
+                }
+                List<CompletionItem> out = new ArrayList<>();
+                for (Object o : Json.asArray(r.get("completions"))) {
+                    Map<String, Object> m = Json.asObject(o);
+                    out.add(new CompletionItem(
+                            String.valueOf(m.get("label")),
+                            (int) Json.asLong(m.get("kind")),
+                            m.get("detail") == null ? "" : String.valueOf(m.get("detail")),
+                            m.get("sortText") == null ? "" : String.valueOf(m.get("sortText"))));
+                }
+                completionCache.computeIfAbsent(uri, k -> new ConcurrentHashMap<>())
+                        .put(offsetUtf16, out.toArray(new CompletionItem[0]));
+                return null;
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    @Override
+    public CompletionItem[] complete(long snapshotId, long version, int offsetUtf16, String uri) {
+        if (snapshotId != this.snapshotId || version != this.version) return new CompletionItem[0];
+        ConcurrentHashMap<Integer, CompletionItem[]> m = completionCache.get(uri);
+        if (m == null) return new CompletionItem[0];
+        CompletionItem[] items = m.get(offsetUtf16);
+        return items == null ? new CompletionItem[0] : items;
+    }
+
+    // SemanticRpcClient 契约的其余方法：第一版保持空/非阻塞
+    @Override public long[] findUsages(long s, long v, long n) { return new long[0]; }
+    @Override public TextEdit[] rename(long s, long v, long n, String name) { return new TextEdit[0]; }
+
+    @Override public void close() {
+        pool.shutdownNow();
+        try { channel.close(); } catch (IOException ignored) {}
+    }
+}

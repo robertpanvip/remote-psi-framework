@@ -1,0 +1,104 @@
+package dev.remotepsi.psi;
+
+/**
+ * 复杂语义能力的 RPC 抽象。
+ *
+ * <p>设计约束（来自架构）：
+ * <ul>
+ *   <li>PSI 基础 getter（getText/getTextRange/getParent/...）<b>绝不</b>调用本接口。</li>
+ *   <li>只有 Resolve / References / Rename 等复杂操作经此接口。</li>
+ *   <li>实现方必须异步执行，禁止在 EDT / Read Action 中同步阻塞。</li>
+ *   <li>所有结果携带 snapshotId + documentVersion，调用方需丢弃过期结果。</li>
+ * </ul>
+ *
+ * <p>本接口在 Phase 3 只定义契约；Phase 7 接入真实控制通道实现。
+ * 第一版默认实现 {@link #NOOP} 返回空结果，保证 PSI 结构可用且零阻塞。
+ */
+public interface SemanticRpcClient {
+    /** 解析引用目标，返回 nodeId 位模式；无目标返回 null。不得在 EDT 调用。 */
+    Long resolve(long snapshotId, long documentVersion, long nodeId);
+
+    /** 返回引用该符号的 nodeId 位模式数组；第一版为空。 */
+    long[] findUsages(long snapshotId, long documentVersion, long nodeId);
+
+    /** 返回重命名产生的 TextEdit；第一版为空（走 Document 修改）。 */
+    TextEdit[] rename(long snapshotId, long documentVersion, long nodeId, String newName);
+
+    /**
+     * 后台预取诊断。结果按 (snapshotId, version) 缓存，过期丢弃。
+     * 默认实现立即完成，保证 NOOP 零阻塞。
+     */
+    default java.util.concurrent.CompletableFuture<Void> prefetchDiagnostics(String uri) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    /** 只读缓存，零 RPC、零阻塞；没有可用缓存返回空数组。 */
+    default Diagnostic[] diagnose(long snapshotId, long version, String uri) {
+        return new Diagnostic[0];
+    }
+
+    /** 后台预取某个偏移的补全候选。默认实现立即完成。 */
+    default java.util.concurrent.CompletableFuture<Void> prefetchCompletion(String uri, int offsetUtf16) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    /** 只读缓存，零 RPC、零阻塞；没有可用缓存返回空数组。 */
+    default CompletionItem[] complete(long snapshotId, long version, int offsetUtf16, String uri) {
+        return new CompletionItem[0];
+    }
+
+    /** 诊断 DTO：偏移为 UTF-16 code unit。 */
+    final class Diagnostic {
+        public final int startUtf16;
+        public final int endUtf16;
+        public final int severity;
+        public final String message;
+        public final String code;
+        public final String source;
+
+        public Diagnostic(int startUtf16, int endUtf16, int severity,
+                          String message, String code, String source) {
+            this.startUtf16 = startUtf16;
+            this.endUtf16 = endUtf16;
+            this.severity = severity;
+            this.message = message;
+            this.code = code;
+            this.source = source;
+        }
+    }
+
+    /** 补全候选 DTO。 */
+    final class CompletionItem {
+        public final String label;
+        public final int kind;
+        public final String detail;
+        public final String sortText;
+
+        public CompletionItem(String label, int kind, String detail, String sortText) {
+            this.label = label;
+            this.kind = kind;
+            this.detail = detail;
+            this.sortText = sortText;
+        }
+    }
+
+    /** 最小 TextEdit DTO，避免依赖平台类。 */
+    final class TextEdit {
+        public final int startUtf16;
+        public final int endUtf16;
+        public final String replacement;
+
+        public TextEdit(int startUtf16, int endUtf16, String replacement) {
+            this.startUtf16 = startUtf16;
+            this.endUtf16 = endUtf16;
+            this.replacement = replacement;
+        }
+    }
+
+    /** 空实现：所有语义查询返回空，保证零阻塞零 RPC。 */
+    SemanticRpcClient NOOP = new SemanticRpcClient() {
+        @Override public Long resolve(long s, long v, long n) { return null; }
+        @Override public long[] findUsages(long s, long v, long n) { return new long[0]; }
+        @Override public TextEdit[] rename(long s, long v, long n, String name) { return new TextEdit[0]; }
+    };
+}

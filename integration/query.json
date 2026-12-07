@@ -1,0 +1,43 @@
+{
+  "snapshotId": 6003,
+  "nodeLookups": [
+    {"nodeId": 9225330313608190328, "index": 0, "foundIndex": 0, "name": ""},
+    {"nodeId": 4629124509969878365, "index": 1, "foundIndex": 1, "name": "加法"},
+    {"nodeId": 15895975531080626999, "index": 2, "foundIndex": 2, "name": ""},
+    {"nodeId": 7555108578170383717, "index": 3, "foundIndex": 3, "name": "甲"},
+    {"nodeId": 9336737219461965572, "index": 4, "foundIndex": 4, "name": "乙"},
+    {"nodeId": 16002650225087030129, "index": 5, "foundIndex": 5, "name": ""},
+    {"nodeId": 6661969741006597446, "index": 6, "foundIndex": 6, "name": ""},
+    {"nodeId": 8993087754795951525, "index": 7, "foundIndex": 7, "name": "甲"}
+  ],
+  "elementProbes": [
+    {"offset": 0, "nodeId": null, "name": null},
+    {"offset": 1, "nodeId": null, "name": null},
+    {"offset": 2, "nodeId": null, "name": null},
+    {"offset": 3, "nodeId": null, "name": null},
+    {"offset": 4, "nodeId": null, "name": null},
+    {"offset": 5, "nodeId": null, "name": null},
+    {"offset": 6, "nodeId": null, "name": null},
+    {"offset": 7, "nodeId": null, "name": null},
+    {"offset": 8, "nodeId": 7555108578170383717, "name": "甲"},
+    {"offset": 9, "nodeId": null, "name": null},
+    {"offset": 10, "nodeId": null, "name": null},
+    {"offset": 11, "nodeId": 9336737219461965572, "name": "乙"},
+    {"offset": 12, "nodeId": null, "name": null},
+    {"offset": 13, "nodeId": null, "name": null},
+    {"offset": 14, "nodeId": null, "name": null},
+    {"offset": 15, "nodeId": null, "name": null},
+    {"offset": 16, "nodeId": null, "name": null},
+    {"offset": 17, "nodeId": null, "name": null},
+    {"offset": 18, "nodeId": null, "name": null},
+    {"offset": 19, "nodeId": null, "name": null},
+    {"offset": 20, "nodeId": null, "name": null},
+    {"offset": 21, "nodeId": null, "name": null},
+    {"offset": 22, "nodeId": null, "name": null},
+    {"offset": 23, "nodeId": 8993087754795951525, "name": "甲"},
+    {"offset": 24, "nodeId": null, "name": null},
+    {"offset": 25, "nodeId": null, "name": null},
+    {"offset": 26, "nodeId": null, "name": null},
+    {"offset": 27, "nodeId": null, "name": null}
+  ]
+}

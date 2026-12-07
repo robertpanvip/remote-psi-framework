@@ -1,0 +1,14 @@
+# 构建产物
+intellij-adapter/out/
+*.class
+*.jar
+!integration/**/*.jar
+integration/gowriter
+integration/lifecycleserver
+integration/documentserver
+integration/semanticserver
+integration/tsgoserver
+integration/snapshots/
+# IDE/系统
+.DS_Store
+*.log

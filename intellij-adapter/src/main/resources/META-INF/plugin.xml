@@ -1,0 +1,27 @@
+<idea-plugin>
+    <id>dev.remotepsi.runtime</id>
+    <name>Remote PSI Runtime</name>
+    <version>1.0.0</version>
+    <vendor>remote-psi</vendor>
+    <idea-version since-build="262"/>
+    <description>Read-only IntelliJ PSI backed by cross-process immutable snapshots. Requires IntelliJ IDEA 2026.2+.</description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileTypeFactory implementation="dev.remotepsi.psi.RemoteFileTypeFactory"/>
+        <lang.fileViewProviderFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteFileViewProviderFactory"/>
+        <gotoDeclarationHandler implementation="dev.remotepsi.psi.RemoteGotoDeclarationHandler"/>
+        <annotator language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteDiagnosticAnnotator"/>
+        <completion.contributor language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteCompletionContributor"/>
+        <!-- 方案 A：用户可感知的 PSI 功能（纯 Snapshot 扫描 / 本地词法，零 RPC） -->
+        <lang.syntaxHighlighterFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteSyntaxHighlighterFactory"/>
+        <lang.psiStructureViewFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteStructureViewFactory"/>
+        <!-- 折叠 FoldingDescriptor 强制要求非 null ASTNode，Light PSI 无 ASTNode，明确不支持（见 docs/10） -->
+        <lang.braceMatcher language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteBraceMatcher"/>
+        <lang.findUsagesProvider language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteFindUsagesProvider"/>
+        <fileIconProvider implementation="dev.remotepsi.psi.RemoteFileIconProvider"/>
+        <renamePsiElementProcessor implementation="dev.remotepsi.psi.RemoteRenameProcessor"/>
+        <lang.documentationProvider language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteDocumentationProvider"/>
+    </extensions>
+</idea-plugin>
