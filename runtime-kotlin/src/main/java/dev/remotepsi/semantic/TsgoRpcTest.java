@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * tsgo 桥接端到端验收（跨进程）：
@@ -144,6 +145,34 @@ public final class TsgoRpcTest {
                     check(hasToFixed, "completion contains toFixed");
                     System.out.printf("  [timing] completion prefetch = %.2f ms, cache read = %.2f ms%n",
                             completionPrefetchMs, completionCacheMs);
+
+                    // ---- Step7：expectedVersion 事前拒绝（过期请求不触发 LSP）----
+                    System.out.println("-- Step7 版本校验（expectedVersion 事前拒绝）--");
+                    long staleVersion = version + 999;
+                    Map<String, Object> staleDiag = channel.call(Json.cmd("DIAGNOSE",
+                            "uri", uri, "expectedVersion", java.lang.Long.toUnsignedString(staleVersion)));
+                    check(!Json.asBool(staleDiag.get("ok"))
+                                    && String.valueOf(staleDiag.get("error")).contains("stale request"),
+                            "过期 DIAGNOSE 被服务端事前拒绝 (error=" + staleDiag.get("error") + ")");
+                    Map<String, Object> staleComplete = channel.call(Json.cmd("COMPLETE",
+                            "uri", uri, "offsetUtf16", 139,
+                            "expectedVersion", java.lang.Long.toUnsignedString(staleVersion)));
+                    check(!Json.asBool(staleComplete.get("ok"))
+                                    && String.valueOf(staleComplete.get("error")).contains("stale request"),
+                            "过期 COMPLETE 被服务端事前拒绝");
+                    Map<String, Object> freshDiag = channel.call(Json.cmd("DIAGNOSE",
+                            "uri", uri, "expectedVersion", java.lang.Long.toUnsignedString(version)));
+                    check(Json.asBool(freshDiag.get("ok")), "匹配版本 DIAGNOSE 正常放行");
+
+                    // 客户端侧：切换版本后 prefetch 命中过期拒绝，计入丢弃且不污染缓存。
+                    long staleBefore = client.staleDiscardedCount();
+                    client.switchSnapshot(snapshotId, staleVersion);
+                    client.prefetchDiagnostics(uri).get();
+                    check(client.staleDiscardedCount() > staleBefore,
+                            "客户端将过期拒绝计入 staleDiscarded（不污染缓存）");
+                    SemanticRpcClient.Diagnostic[] staleCache = client.diagnose(snapshotId, staleVersion, uri);
+                    check(staleCache.length == 0, "过期版本诊断缓存为空（未写入污染数据）");
+                    client.switchSnapshot(snapshotId, version); // 复原，避免影响后续断言
                 }
             }
         }

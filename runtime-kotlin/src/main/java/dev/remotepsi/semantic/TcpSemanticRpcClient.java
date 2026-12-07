@@ -111,6 +111,16 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
     public long staleDiscardedCount() { return staleDiscarded.get(); }
     public int cachedResolveCount() { return resolveCache.size(); }
 
+    /**
+     * Step7：Go 侧对携带 expectedVersion 且已过期的请求返回 ok=false + "stale request: ..."。
+     * 这类响应视为正常的过期丢弃（不计入故障）；其它 ok=false 仍是真实错误，由调用方抛出。
+     */
+    private static boolean staleRejected(Map<String, Object> r) {
+        if (Json.asBool(r.get("ok"))) return false;
+        Object err = r.get("error");
+        return err != null && String.valueOf(err).contains("stale request");
+    }
+
     /** 符号描述（供测试枚举 nodeId/定位引用与定义）。 */
     public static final class Symbol {
         public final long nodeId;
@@ -150,7 +160,10 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
                     try {
                         Map<String, Object> r = channel.call(Json.cmd("RESOLVE",
                                 "uri", uri,
-                                "nodeId", java.lang.Long.toUnsignedString(nodeId)));
+                                "nodeId", java.lang.Long.toUnsignedString(nodeId),
+                                // Step7：携带调用时刻的版本，Go 侧事前拒绝过期请求（不触发 LSP）。
+                                "expectedVersion", java.lang.Long.toUnsignedString(expectedVer)));
+                        if (staleRejected(r)) { staleDiscarded.incrementAndGet(); continue; }
                         if (!Json.asBool(r.get("ok"))) throw new RuntimeException("RESOLVE: " + r.get("error"));
                         if (Json.asLong(r.get("snapshotId")) != expectedSnap
                                 || Json.asLong(r.get("version")) != expectedVer) {
@@ -234,11 +247,16 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
                     r = channel.call(Json.cmd("RENAME",
                             "uri", uri,
                             "nodeId", java.lang.Long.toUnsignedString(nodeId),
-                            "newName", newName));
+                            "newName", newName,
+                            "expectedVersion", java.lang.Long.toUnsignedString(expectedVer)));
                 } else {
                     r = channel.call(Json.cmd("RENAME",
                             "documentId", documentId,
                             "nodeId", java.lang.Long.toUnsignedString(nodeId), "newName", newName));
+                }
+                if (staleRejected(r)) {
+                    // 过期 rename 请求：返回带版本标记的空白结果，调用方 isStale 会判定为过期。
+                    return new RenameEdits(expectedSnap, expectedVer, new TextEdit[0]);
                 }
                 if (!Json.asBool(r.get("ok"))) throw new RuntimeException("RENAME: " + r.get("error"));
                 long respSnap = Json.asLong(r.get("snapshotId"));
@@ -277,7 +295,9 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         final long expectedVer = this.version;
         return CompletableFuture.supplyAsync(() -> {
             try {
-                Map<String, Object> r = channel.call(Json.cmd("DIAGNOSE", "uri", uri));
+                Map<String, Object> r = channel.call(Json.cmd("DIAGNOSE", "uri", uri,
+                        "expectedVersion", java.lang.Long.toUnsignedString(expectedVer)));
+                if (staleRejected(r)) { staleDiscarded.incrementAndGet(); return null; }
                 if (!Json.asBool(r.get("ok"))) throw new RuntimeException("DIAGNOSE: " + r.get("error"));
                 if (Json.asLong(r.get("snapshotId")) != expectedSnap
                         || Json.asLong(r.get("version")) != expectedVer) {
@@ -316,7 +336,9 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         return CompletableFuture.supplyAsync(() -> {
             try {
                 Map<String, Object> r = channel.call(Json.cmd("COMPLETE",
-                        "uri", uri, "offsetUtf16", offsetUtf16));
+                        "uri", uri, "offsetUtf16", offsetUtf16,
+                        "expectedVersion", java.lang.Long.toUnsignedString(expectedVer)));
+                if (staleRejected(r)) { staleDiscarded.incrementAndGet(); return null; }
                 if (!Json.asBool(r.get("ok"))) throw new RuntimeException("COMPLETE: " + r.get("error"));
                 if (Json.asLong(r.get("snapshotId")) != expectedSnap
                         || Json.asLong(r.get("version")) != expectedVer) {

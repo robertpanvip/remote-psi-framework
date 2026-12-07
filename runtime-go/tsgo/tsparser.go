@@ -5,6 +5,36 @@ import (
 	"strconv"
 )
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 三层能力边界（整改 Step7：LocalTokenTree / SyntaxTree / SemanticModel）
+//
+// 本桥接刻意只产出「Token Tree」：词法级、稳定 ID、扁平的一层子节点树，
+// 供 IDEA 侧零 RPC 的 findElementAt / 命名元素 / 引用定位使用。
+//
+//   LocalTokenTree（本包，随 Snapshot 不可变发布）
+//     ParseTokens/scanTokens → tsNode{NodeID,TypeID,Flags,ParentID,Name,StartByte,EndByte}
+//     节点类型只有上表 token 级 typeId；不含任何语法树结构，也不含语义。
+//     ParserVersionTSGo 是这个 token 树的 ABI 版本（改这里必须升版本）。
+//
+//   SyntaxTree（tsgo 内部，不跨 ABI 边界）
+//     真实 TS AST 由 tsc/tsgo LSP 子进程持有，本框架既不序列化也不缓存它；
+//     IDEA 侧永远看不到 SyntaxTree，只能通过下面的 SemanticModel RPC 间接取语义。
+//
+//   SemanticModel（tsgo LSP，经语义 RPC 跨进程）
+//     DIAGNOSE/DEFINITION/REFERENCES/RESOLVE/FIND_USAGES/RENAME/COMPLETE。
+//     返回值为 UTF-16 offset + nodeId，用 LocalTokenTree 的坐标解释；
+//     每个请求必须携带 expectedVersion，服务端事前拒绝过期版本（见 cmd/tsgoserver/main.go）。
+//
+// 关键约束：语义结果只在「与 expectedVersion 同一代 Snapshot」上解释才有意义。
+// 换代后旧 nodeId 虽稳定，但 offset 语义随文本改变，故过期结果必须丢弃而非回退使用。
+// ─────────────────────────────────────────────────────────────────────────────
+const (
+	// CapabilityLayer 标识一条数据是三层中的哪一层（文档与测试用，非 ABI 字段）。
+	CapabilityLayerLocalTokenTree = "localTokenTree"
+	CapabilityLayerSyntaxTree     = "syntaxTree"
+	CapabilityLayerSemanticModel  = "semanticModel"
+)
+
 // 局部 typeId：仅在本桥接语言内有意义（languageId = LanguageIDTSGo）。
 // 这里刻意只做 token 级 PSI 树：真实 AST/语义由 tsgo 负责，
 // 我们只提供足够供 findElementAt / 命名元素 / 引用定位的节点。
