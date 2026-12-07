@@ -1,0 +1,24 @@
+goos: linux
+goarch: amd64
+pkg: remote-psi/runtime-go/toml
+cpu: AMD EPYC 9K65 192-Core Processor               
+BenchmarkFullParse/10         	  104404	     11648 ns/op	   25168 B/op	     220 allocs/op
+BenchmarkFullParse/10         	  105458	     11364 ns/op	   25168 B/op	     220 allocs/op
+BenchmarkFullParse/10         	  105499	     11269 ns/op	   25168 B/op	     220 allocs/op
+BenchmarkFullParse/100        	   13596	     88777 ns/op	  203696 B/op	    1759 allocs/op
+BenchmarkFullParse/100        	   13454	     89287 ns/op	  203696 B/op	    1759 allocs/op
+BenchmarkFullParse/100        	   13425	     88834 ns/op	  203696 B/op	    1759 allocs/op
+BenchmarkFullParse/1000       	     943	   1202719 ns/op	 2282096 B/op	   17073 allocs/op
+BenchmarkFullParse/1000       	    1111	   1156282 ns/op	 2282096 B/op	   17073 allocs/op
+BenchmarkFullParse/1000       	    1113	   1099274 ns/op	 2282096 B/op	   17073 allocs/op
+BenchmarkLexOnly/10           	  375832	      3057 ns/op	   12240 B/op	       8 allocs/op
+BenchmarkLexOnly/10           	  381213	      3131 ns/op	   12240 B/op	       8 allocs/op
+BenchmarkLexOnly/10           	  373920	      3130 ns/op	   12240 B/op	       8 allocs/op
+BenchmarkLexOnly/100          	   49633	     24126 ns/op	   90064 B/op	      11 allocs/op
+BenchmarkLexOnly/100          	   50793	     23888 ns/op	   90064 B/op	      11 allocs/op
+BenchmarkLexOnly/100          	   50218	     24158 ns/op	   90064 B/op	      11 allocs/op
+BenchmarkLexOnly/1000         	    3631	    319474 ns/op	 1146832 B/op	      17 allocs/op
+BenchmarkLexOnly/1000         	    3778	    317907 ns/op	 1146832 B/op	      17 allocs/op
+BenchmarkLexOnly/1000         	    3687	    321541 ns/op	 1146832 B/op	      17 allocs/op
+PASS
+ok  	remote-psi/runtime-go/toml	25.860s

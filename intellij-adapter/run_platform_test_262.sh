@@ -122,6 +122,9 @@ fi
 # Phase 12：生成 Go 移植版 dump 基线，供 SimpleParsingDumpTest 逐字节对照 IDEA 原生 PSI
 (cd "$ROOT/runtime-go" && go build -o "$ART/simpledump" ./cmd/simpledump)
 "$ART/simpledump" "$ART/go-dump.txt"
+# Phase 13：生成 Go 移植版 TOML dump 基线（复杂语言），供 TomlParsingDumpTest 逐字节对照
+(cd "$ROOT/runtime-go" && go build -o "$ART/tomldump" ./cmd/tomldump)
+"$ART/tomldump" "$ART/toml-go-dump.txt"
 echo "main classes: $(find "$OUT" -name '*.class' | wc -l), test classes: $(find "$OUT/test" -name '*.class' | wc -l)"
 
 echo "===== [3/4] 打 JAR + 插件描述符 ====="
@@ -172,6 +175,7 @@ JAVA_OPTS+=(
   -Dremote.psi.shm.cmd.arena="$SHM_CMD_ARENA"
   -Drpsi.idea.dump.out="$ART/idea-dump.txt"
   -Drpsi.go.dump.out="$ART/go-dump.txt"
+  -Drpsi.toml.idea.dump.out="$ART/toml-idea-dump.txt"
 )
 # 用 @argfile 传递超长 classpath（jar 数 > 500 时命令行超限）
 ARGFILE="$OUT/java-args.txt"
@@ -191,13 +195,21 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.ProjectedIndexPlatformTest \
   dev.remotepsi.psi.ShmTransportTest \
   dev.remotepsi.reader.SnapshotValidatorTest \
-  org.intellij.sdk.language.SimpleParsingDumpTest
+  org.intellij.sdk.language.SimpleParsingDumpTest \
+  org.intellij.sdk.language.TomlParsingDumpTest
 
 echo "===== [5/5] 移植正确性对照：Go dump vs IDEA 原生 PSI dump ====="
 if diff -u "$ART/go-dump.txt" "$ART/idea-dump.txt" > "$ART/parity.diff" 2>&1; then
-  echo "[PARITY] OK — Go 移植版与 IDEA 原生 PSI dump 逐字节一致"
+  echo "[PARITY] OK — Simple Language Go 移植版与 IDEA 原生 PSI dump 逐字节一致"
 else
   echo "[PARITY] FAIL — 差异如下："; cat "$ART/parity.diff"
   echo "[error] Go 移植版与 IDEA 原生 PSI 不一致"; exit 4
+fi
+# Phase 13：复杂语言 TOML 的逐字节对照
+if diff -u "$ART/toml-go-dump.txt" "$ART/toml-idea-dump.txt" > "$ART/toml-parity.diff" 2>&1; then
+  echo "[PARITY-TOML] OK — TOML Go 移植版与 IDEA 原生 PSI dump 逐字节一致"
+else
+  echo "[PARITY-TOML] FAIL — 差异如下："; cat "$ART/toml-parity.diff"
+  echo "[error] TOML Go 移植版与 IDEA 原生 PSI 不一致"; exit 4
 fi
 echo "===== 完成 ====="

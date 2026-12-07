@@ -1,0 +1,6 @@
+===== compile TOML bench =====
+===== run IDEA TOML bench =====
+[TOMLBENCH] 10: 165.27 us/op (best of 5)
+[TOMLBENCH] 100: 475.73 us/op (best of 5)
+[TOMLBENCH] 1000: 2396.26 us/op (best of 5)
+OK (1 test)
