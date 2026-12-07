@@ -185,10 +185,16 @@ public class RemotePsiElement extends LightElement {
         return snapshot.isAlive() && snapshot.getNode(node.nodeId()) != null;
     }
 
+    /**
+     * 远程 PSI 可写当且仅当存在平台 Document 且 Document 文本仍等于本代 Snapshot。
+     *
+     * <p>注意"可写"指修改会被翻译成 Document 文本编辑并由 Go 权威重解析；影子 PSI
+     * 自身不可原地修改（{@link #getNode()} 仍为 null）。真正是否允许编辑由
+     * {@link RemoteDocumentEdits#apply} 在应用时再次校验。
+     */
     @Override
     public boolean isWritable() {
-        // 远程树的修改必须经 Document -> Go 重新生成 Snapshot，不可直接改 PSI。
-        return false;
+        return RemoteDocumentEdits.writable(this);
     }
 
     /** 绑定 VFS 的文件由平台视作物理文件；纯内存快照文件保持 false。 */
@@ -221,9 +227,31 @@ public class RemotePsiElement extends LightElement {
         return factory.getAstNode(node);
     }
 
+    /**
+     * 删除本元素：把它的 [startUtf16,endUtf16) 区间替换为空文本，交给既有编辑闭环。
+     *
+     * <p>与 IntelliJ 语义一致：删除后旧 PSI 对象仍在旧 generation 中可读，但 Document
+     * 已变化；新文本由 Go 权威重解析并换代后才有新的 PSI。若需连同换行一并删除，
+     * 调用方可先调整区间——此处严格按节点文本范围操作，不擅自吞掉分隔符。
+     */
     @Override
     public void delete() throws IncorrectOperationException {
-        throw new IncorrectOperationException("Remote PSI is immutable; edit the Document instead");
+        RemoteDocumentEdits.apply(this, java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(node.startUtf16(), node.endUtf16(), "")));
+    }
+
+    /**
+     * 替换本元素：用 {@code newElement.getText()} 替换本节点的文本区间。
+     *
+     * <p>PSI 对象不可跨代复用：返回的 {@code newElement} 只是被读取文本，本方法不建立
+     * 任何新 PSI 引用；调用方应在换代后重新 {@code findElementAt}。
+     */
+    @Override
+    public PsiElement replace(@NotNull PsiElement newElement) throws IncorrectOperationException {
+        String text = newElement.getText();
+        RemoteDocumentEdits.apply(this, java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(node.startUtf16(), node.endUtf16(), text)));
+        return newElement;
     }
 
     @Override

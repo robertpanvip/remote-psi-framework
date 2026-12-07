@@ -101,7 +101,7 @@ PsiViewer 原生树、语法感知增量重解析）时，才考虑自建 `ASTNo
 |---|---|
 | `SmartPointerManager.createSmartASTNodePointer` | **API 已移除**（只剩 PsiElement 指针）。PSI 指针对未绑定 VFS/ViewProvider 的 RemotePsiFile 抛 `IllegalArgumentException: findViewProvider must not be null`——第二阶段用 VFS 绑定文件重测 |
 | `FoldingDescriptor(ASTNode)` 单参构造 | 已移除（API 演进，非兼容性问题） |
-| ASTNode 修改类方法（addChild/replaceChild/...） | 平台内部可变树假设；影子实现一律 `IncorrectOperationException`（编辑走 Document → Go 重解析 → 换代，R34） |
+| ASTNode 修改类方法（addChild/replaceChild/...） | **Phase 9 第四阶段起支持**：翻译成等价 UTF-16 文本编辑应用到 Document，交给 Go 权威重解析（§6.7）；仅 `clone`/`copyElement` 仍 `IncorrectOperationException`（无脱离快照的可变副本） |
 
 ### 6.4 第二阶段（RemoteAstNode 正式实现）前置条件 —— 20261207 全部完成
 
@@ -124,8 +124,39 @@ PsiViewer 原生树、语法感知增量重解析）时，才考虑自建 `ASTNo
   Snapshot 随文件节点作废。依赖轻量树的平台入口首次有可用视图。
 - `RemoteAstNode.findChildByType(type,anchor)` / `(TokenSet,anchor)` 补回 anchor 语义
   （从 anchor 之后查找，anchor=null 从头），此前被简化忽略。
-- 测试 `RemoteAstNodeTest` 新增 2 项（LighterAST 结构/非 null、anchor 语义），平台 OK(80 tests)。
+- 测试 `RemoteAstNodeTest` 新增 2 项（LighterAST 结构/非 null、anchor 语义），当时平台 OK(80 tests)；第四阶段后累计 OK(87 tests)。
   **注意**：轻量树 API 可用 ≠ 本地 stub index 可做（§3 不支持清单不变，索引仍在 Go 侧）。
 
 - **剩余边界**：§6.2 的 SharedImplUtil/TreeUtil.findFirstLeaf 空视图仍成立（平台
   instanceof 防御，外部 ASTNode 实现无法规避）；本地 stub index/跨文件索引不做。
+
+### 6.7 第四阶段：修改类操作支持（Phase 9，20261207）
+
+用户明确要求"修改类操作必须支持"。采用"翻译为 Document 编辑"路线（非"Java 侧可写
+overlay"、非"同步等待换代"），理由：Go 持有权威文本/AST，保持单一事实源；EDT 只做
+一次 O(n) 文本替换，零 RPC、零等待；复用已验证的编辑闭环与版本防线。
+
+- **统一入口 `RemoteDocumentEdits`**：PSI/ASTNode 修改方法把结构操作翻译成等价 UTF-16
+  文本编辑（`TextEdit(startUtf16,endUtf16,replacement)`），在 `WriteCommandAction` 内按起点
+  降序应用到平台 Document。之后 `RemoteDocumentSync.DocumentListener`（版本自增 +
+  LATEST_TEXT）→ edit hook（`RemotePsiSession.onDocumentEdited`）→ `RuntimeParseBridge`
+  → Go `CHANGE_DOCUMENT`/重解析 → 新 Snapshot 换代，全部原样生效。
+- **覆盖的操作**：`RemotePsiElement.delete/replace`、`RemotePsiNamedElement.setName`（名字
+  子串定位）、`RemoteAstNode.addChild/addChild(anchor)/addLeaf/removeChild/removeRange/
+  replaceChild/addChildren/replaceAllChildrenToChildrenOf`、`isWritable()` 反映底层
+  Document 可用性。`replaceAllChildrenToChildrenOf` 为文本级近似（整段文本替换），
+  真正的子树形状由 Go 重解析决定——诚实标注。
+- **仍拒绝**：`clone()` / `copyElement()`——脱离快照的可变副本等于本地重建 AST，违背
+  "影子节点、Go 持有权威树"设计，抛 `IncorrectOperationException` 并给替代路径。
+- **陈旧代数防线（R40）**：编辑前校验 Document 文本逐字等于本代 `sourceText()`；一旦
+  已被编辑则不相等 → 拒绝旧 PSI 再次编辑，防止 Offset 错位损坏文本。用文本相等而非
+  版本号，可避开首次文本同步对版本号的干扰，且对"直接编辑 Document"同样有效。
+- **VFS 边界**：纯内存 light 文件（`getDocument()==null`）明确抛
+  `IncorrectOperationException("no writable Document …")`，不伪装支持；`containingFile`
+  为 null 时回退到 `RemotePsiFactory` 持有的权威文件根节点。
+- **验证**：`RemoteWriteOpTest` 7 项真实 IDEA 2026.2 端到端（delete/replace/setName/
+  ASTNode remove+add/replaceChild/陈旧拒绝/无 Document 拒绝 + `getNode()=null` 红线），
+  平台回归 OK (87 tests)。
+- **诚实边界**：树是异步更新的——编辑后旧 PSI 立即陈旧，必须换代后重取；"两边都能操作"
+  的 Go 侧由命令环 `CHANGE_DOCUMENT`（docs/11）与 Snapshot 发布完成，Java 侧由本节完成；
+  本层不承诺同步可见的 Java 侧可变树。

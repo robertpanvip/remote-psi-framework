@@ -34,8 +34,13 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@link RemoteFoldingBuilder} 等需要 AST 视图的 EP 使用。这样平台通用入口看到
  * 的是 null（不踩 external-ASTNode 的静默 null 陷阱），只有显式请求的路径才拿到影子节点。
  *
- * <p>只读：所有修改类方法一律 {@link IncorrectOperationException}——编辑走
- * Document → Go 重解析 → 新 Snapshot 换代。
+ * <p><b>修改类操作（Phase 9 第四阶段）</b>：树结构与文本始终不可原地修改；add/remove/
+ * replace 等结构操作被翻译成等价的 UTF-16 文本编辑，经 {@link RemoteDocumentEdits}
+ * 应用到底层 Document，由既有闭环交给 Go 权威重解析并换代。见 docs/10 §6.7。
+ *
+ * <p>刻意不支持 {@link #clone()} / {@link #copyElement()}：脱离快照的可变副本等于在本地
+ * 重建一棵 AST，违背"影子节点、Go 持有权威树"的设计；这两者仍抛
+ * {@link IncorrectOperationException} 并给出替代路径，不伪装支持。
  */
 public class RemoteAstNode implements ASTNode {
 
@@ -222,23 +227,99 @@ public class RemoteAstNode implements ASTNode {
         if (value == null) copyableUserData.remove(key); else copyableUserData.put(key, value);
     }
 
-    // ---- 修改类操作：一律拒绝 ----
+    // ---- 修改类操作：翻译成 Document UTF-16 文本编辑 ----
+
+    /**
+     * 把结构操作翻译成文本编辑的公共出口。所有编辑都带 {@code view} 的绝对 UTF-16 偏移。
+     *
+     * <p>{@code psi} 是本节点对应的 {@link RemotePsiElement}，作为 {@link RemoteDocumentEdits}
+     * 的 owner 提供 containingFile / VirtualFile / Snapshot 版本。
+     */
+    private void applyEdits(@NotNull java.util.List<RemoteDocumentEdits.TextEdit> edits) {
+        RemoteDocumentEdits.apply((RemotePsiElement) psi, edits);
+    }
+
+    /** 节点绝对起点偏移：优先用 Snapshot 视图，退化为通用 ASTNode 偏移。 */
+    private static int startOf(@NotNull ASTNode n) {
+        return n instanceof RemoteAstNode ? ((RemoteAstNode) n).view.startUtf16() : n.getStartOffset();
+    }
+
+    /** 节点绝对终点偏移。 */
+    private static int endOf(@NotNull ASTNode n) {
+        return n instanceof RemoteAstNode ? ((RemoteAstNode) n).view.endUtf16()
+                : n.getStartOffset() + n.getTextLength();
+    }
+
+    @Override
+    public void addChild(@NotNull ASTNode child) {
+        addChild(child, null);
+    }
+
+    @Override
+    public void addChild(@NotNull ASTNode child, @Nullable ASTNode anchorBefore) {
+        // 追加为最后子节点：插在本节点文本末尾；有 anchor 则插在其起点之前。
+        int at = anchorBefore == null ? view.endUtf16() : startOf(anchorBefore);
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(at, at, child.getText())));
+    }
+
+    @Override
+    public void addLeaf(@NotNull IElementType leafType, @NotNull CharSequence leafText,
+                        @Nullable ASTNode anchorBefore) {
+        int at = anchorBefore == null ? view.endUtf16() : startOf(anchorBefore);
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(at, at, leafText.toString())));
+    }
+
+    @Override
+    public void removeChild(@NotNull ASTNode child) {
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(startOf(child), endOf(child), "")));
+    }
+
+    @Override
+    public void removeRange(@NotNull ASTNode firstNodeToRemove, @Nullable ASTNode firstNodeToKeep) {
+        int from = startOf(firstNodeToRemove);
+        int to = firstNodeToKeep == null ? view.endUtf16() : startOf(firstNodeToKeep);
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(from, to, "")));
+    }
+
+    @Override
+    public void replaceChild(@NotNull ASTNode oldChild, @NotNull ASTNode newChild) {
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(startOf(oldChild), endOf(oldChild), newChild.getText())));
+    }
+
+    @Override
+    public void replaceAllChildrenToChildrenOf(@NotNull ASTNode anotherParent) {
+        // 影子树无结构可变副本：把本节点整段文本替换为对方文本，Go 权威重解析后
+        // 真正的子树形状由 Go 决定（见 docs/10 §6.7 的限制说明）。
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(view.startUtf16(), view.endUtf16(),
+                        anotherParent.getText())));
+    }
+
+    @Override
+    public void addChildren(@NotNull ASTNode firstChild, @Nullable ASTNode firstChildToNotAdd,
+                            @Nullable ASTNode anchorBefore) {
+        StringBuilder sb = new StringBuilder();
+        ASTNode cur = firstChild;
+        while (cur != null && cur != firstChildToNotAdd) {
+            sb.append(cur.getText());
+            cur = cur.getTreeNext();
+        }
+        int at = anchorBefore == null ? view.endUtf16() : startOf(anchorBefore);
+        applyEdits(java.util.List.of(
+                new RemoteDocumentEdits.TextEdit(at, at, sb.toString())));
+    }
 
     protected static IncorrectOperationException immutable() {
         return new IncorrectOperationException(
-                "remote AST generation is immutable; edits go through Document/WriteCommandAction");
+                "detached mutable copy is not supported for remote shadow AST; "
+                        + "read getText() and edit through Document/WriteCommandAction instead");
     }
 
-    @Override public void addChild(@NotNull ASTNode child) { throw immutable(); }
-    @Override public void addChild(@NotNull ASTNode child, @Nullable ASTNode anchorBefore) { throw immutable(); }
-    @Override public void addLeaf(@NotNull IElementType leafType, @NotNull CharSequence leafText,
-                                  @Nullable ASTNode anchorBefore) { throw immutable(); }
-    @Override public void removeChild(@NotNull ASTNode child) { throw immutable(); }
-    @Override public void removeRange(@NotNull ASTNode firstNodeToRemove, @Nullable ASTNode firstNodeToKeep) { throw immutable(); }
-    @Override public void replaceChild(@NotNull ASTNode oldChild, @NotNull ASTNode newChild) { throw immutable(); }
-    @Override public void replaceAllChildrenToChildrenOf(@NotNull ASTNode anotherParent) { throw immutable(); }
-    @Override public void addChildren(@NotNull ASTNode firstChild, @Nullable ASTNode firstChildToNotAdd,
-                                      @Nullable ASTNode anchorBefore) { throw immutable(); }
     @Override public Object clone() { throw immutable(); }
     @Override public @NotNull ASTNode copyElement() { throw immutable(); }
 

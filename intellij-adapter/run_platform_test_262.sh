@@ -179,6 +179,7 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.RuntimeSpiTest \
   dev.remotepsi.psi.AstNodeContractTest \
   dev.remotepsi.psi.RemoteAstNodeTest \
+  dev.remotepsi.psi.RemoteWriteOpTest \
   dev.remotepsi.psi.ShmTransportTest \
   dev.remotepsi.reader.SnapshotValidatorTest
 echo "===== 完成 ====="
