@@ -1,0 +1,94 @@
+# 17. PSI 全句柄 byId 协议 —— Java 建树 + Go 只传 id（2026-12-08）
+
+> 分支：`research/pk-builder-native-ast`
+> 状态：**可跑 PoC 完成**。Java 原生 PSI 树 6/6 byId 测试通过；
+> Go 纯整数线协议 4/4 通过；原语义生态 7/7 无回归。
+
+## 1. 用户锁定的四条（本方案的不可变约束）
+
+1. **Java 建树**：Go 输出词法/语法事件，Java 用 `PsiBuilder` 消费事件建**原生 PSI AST**
+   （`docs/15` 已跑通 Simple 7/7、TOML 4/4）。树的所有权在 IntelliJ。
+2. **PSI 方法全部 byId**：把 PSI 的导航/语义方法全部改造成 `id → id` 签名。
+3. **Go 只传 id**：跨语言边界的参数只有 uint64 id。
+4. **Go 只得到 id**：返回值里的 PSI 元素也全是 id。文本/坐标由 Go 本地 Snapshot 读取，
+   不进协议。id = `NodeRecord.NodeID` / PSI 元素创建时分配的唯一句柄。
+
+> 澄清记录：曾确认"是否连字符串也分配 id"——答案是 **id 就是 PSI 元素的唯一 id**，
+> 字符串类标量不属于 PSI 元素，Go 本地已有 SourceText，故不进协议。
+
+## 2. 为什么这样能"和 PSI 一样"
+
+Java 建的树是真原生 AST（`ASTNode.getPsi()` 按 elementType 语言查 `ParserDefinition.createElement`），
+`PsiTreeUtil`、`PsiReference`、`getReferences()`、具体 PSI 类分派全部原生可用（`docs/15`）。
+byId 门面只是在这棵原生树外面套一层"整数句柄"：所有 `PsiElement` 返回值都换成 id，
+Go 拿着 id 等价于拿着 PSI 元素的引用。因此功能与原生 PSI 完全一致，只是引用形式变成整数。
+
+## 3. id 分配与注册表
+
+- `PsiHandleRegistry`（`intellij-adapter/.../semantic/PsiHandleRegistry.java`）：
+  AST 前序遍历给每个节点分配 id（根=0），维护 `id ↔ ASTNode` 双向映射。
+- **关键坑（已修）**：不能用 `PsiElement.getChildren()` 遍历——它跳过叶子 token
+  （KEY/SEPARATOR/VALUE），导致引用节点注册不到。必须走 `ASTNode.getFirstChildNode()`。
+  叶子节点的 `getPsi().getNode()` 与原 ASTNode 可能不是同一对象，故注册表**核心存 ASTNode**，
+  elementType 判定一律走 ASTNode。
+- 实测：源码 `foo=bar\nbar=foo\nbaz=qux` 注册到 **15 个 id**（FILE + 3 PROPERTY +
+  每 PROPERTY 的 KEY/SEP/VALUE + 2 WHITE_SPACE），与 Snapshot NodeRecord 一一对应。
+
+## 4. byId 方法映射表（PSI 方法 → byId 门面）
+
+| PSI 原生方法 | byId 签名 | 实现 |
+|---|---|---|
+| `PsiElement.getParent()` | `parent(id) → id` | `PsiByIdService.parent` |
+| `PsiElement.getChildren()` | `children(id) → id[]` | `PsiByIdService.children` |
+| `getFirstChild()/getLastChild()` | `firstChild/lastChild(id) → id` | 同上 |
+| `getNextSibling()/getPrevSibling()` | `nextSibling/prevSibling(id) → id` | 同上 |
+| `getContainingFile()` | `containingFile(id) → id` | 同上 |
+| `PsiTreeUtil.findChildrenOfType` | `findChildrenOfType(id, typeName) → id[]` | 同上 |
+| `PsiReference.resolve()` | `resolve(id) → id` | 引用元素 id → 声明元素 id |
+| FindUsages | `references(id) → id[]` | 声明 id → 引用元素 id[] |
+| `PsiReference.isReferenceTo` | `isReferenceTo(id, targetId) → bool` | 布尔用 status 编码 |
+
+> 标量辅助 `range/type/name/text(id)` 仅用于对拍验证；生产路径里 Go 从 Snapshot 读。
+
+## 5. 纯整数线协议（`runtime-go/semantic/byid_protocol.go`）
+
+请求：`[u32 op][u32 argc][u64 arg]...`；响应：`[u32 status][u32 idCount][u64 id]...`。
+全 8 字节对齐、零字符串、可零拷贝写入 SPSC 环。操作码 1–11 与上表一一对应，
+`NULL_ID = 0xFFFFFFFFFFFFFFFF`。
+
+> 传输方向说明：现有 `ShmCommandChannel` 是 Java 写请求/Go 写响应（Java 为 client）。
+> byId 场景相反（Go 调 Java 的 PSI 方法），SPSC 单生产者单消费者，需要另一对反向环。
+> 本 PoC 先把"纯整数负载 + byId 门面"验证到位，反向环挂接作为下一步工程项。
+
+## 6. 实测（2026-12-08）
+
+```
+Java 建树 byId（IDEA 2026.2，PK_POC_TESTS=PsiByIdHandleTest）：
+  [BYID] indexed elements=15
+  [BYID] OK uniqueness for 15 handles
+  [BYID] OK navigation: children=5
+  [BYID] OK findChildrenOfType: 3
+  [BYID] OK resolve: VALUE#id=4 -> PROPERTY#id=6
+  [BYID] OK references: PROPERTY#id=6 refs=1
+  [BYID] OK go-facing: value#4 -> decl#6 -> usages=1 range=[8,15]
+  OK (6 tests), real assertion failures = 0
+
+Go 纯整数线协议（go test ./semantic）：
+  TestByIdRequestRoundTrip / TestByIdResponseRoundTrip /
+  TestByIdWireIsPureIntegers / TestGoFacingByIdOnly  全部 PASS
+
+回归：SemanticEcosystemTest OK (7 tests), failures = 0
+```
+
+## 7. 与 `docs/16` 进程内 LSP 方案的关系
+
+`docs/16` 是另一条路线（语义全在 Go、进程内直调 tsgo、Java 零语言代码）。
+本 `docs/17` 是用户重新锁定后的路线：**Java 建原生 PSI 树 + PSI 方法 byId 化 + Go 只传 id**。
+两条路线都满足"功能与 PSI 一致"，但树的所有权与 id 语义不同；当前分支以**本方案为准**。
+
+## 8. 下一步工程项
+
+1. 反向 SPSC 环（Go 写请求 / Java 写响应），接 `ByIdOp` 线协议。
+2. `PsiByIdService` 从测试代码提升为插件运行时服务（`dev.remotepsi.psi` 包）。
+3. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前用前序序号，需与 emitter 输出对齐）。
+4. 覆盖完整 PSI 方法集（rename/folding/hover/completion 的 byId 版）。
