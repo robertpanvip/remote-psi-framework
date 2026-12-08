@@ -330,7 +330,10 @@ func (e *Engine) SemanticTokens(uri string, expected uint64) ([]SemanticTokenOut
 	if err != nil {
 		return nil, err
 	}
-	resp, err := svc.ProvideSemanticTokens(e.ctx, lsproto.DocumentUri(uri))
+	// 必须声明 client 支持的 tokenTypes/modifiers legend，否则 fork 的
+	// encodeSemanticTokens 会把所有 server token 过滤掉（返回空数组）。
+	semCtx := semanticCapabilitiesCtx(e.ctx)
+	resp, err := svc.ProvideSemanticTokens(semCtx, lsproto.DocumentUri(uri))
 	if err != nil {
 		return nil, err
 	}
@@ -338,8 +341,10 @@ func (e *Engine) SemanticTokens(uri string, expected uint64) ([]SemanticTokenOut
 		return []SemanticTokenOut{}, nil
 	}
 	// LSP delta 编码：每 5 个一组 [dLine,dStart,len,tokenType,tokenModifiers]。
-	// tokenType 的具体 role 映射依赖 legend（api.Session 在 initialize 时缓存）；
-	// 本契约只输出区间，role 由上层按 tokenType 索引映射。此处先按 tokenType 值分组。
+	// tokenType 是 semanticCapabilitiesCtx 里声明的 legend 索引，顺序与 fork 的
+	// tokenTypes 一致：7=parameter, 8=variable, 9=property, 10=enumMember,
+	// 13=function, 14=method。映射成 Java keyOf 认识的 role：
+	// 1=function/method, 2=parameter, 3=variable/property/enumMember。
 	data := resp.SemanticTokens.Data
 	out := make([]SemanticTokenOut, 0, len(data)/5)
 	line, prevStart := 0, 0
@@ -351,13 +356,17 @@ func (e *Engine) SemanticTokens(uri string, expected uint64) ([]SemanticTokenOut
 		}
 		startChar := prevStart + ds
 		prevStart = startChar
+		role := semanticRoleForTokenType(tt)
+		if role == 0 {
+			continue
+		}
 		s := lspOffsetForPosition(d.text, lspPosition{Line: line, Character: startChar})
 		en := lspOffsetForPosition(d.text, lspPosition{Line: line, Character: startChar + length})
 		name := ""
 		if s >= 0 && en <= len(d.text) && s < en {
 			name = d.text[s:en]
 		}
-		out = append(out, SemanticTokenOut{StartUtf16: s, EndUtf16: en, Role: tt, Name: name})
+		out = append(out, SemanticTokenOut{StartUtf16: s, EndUtf16: en, Role: role, Name: name})
 	}
 	return out, nil
 }

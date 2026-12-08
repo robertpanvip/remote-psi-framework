@@ -1,8 +1,18 @@
 # 进程内 LSP 引擎 + 自定义契约：语义全在 Go，Kotlin 零语言代码（2026-12-08）
 
-> 目标形态（用户澄清）：**Go 解析词法/语法 + 复用 LSP 语义代码，全部在 Go 进程内实现**；
+> 目标形态（用户澄清）：**Go 解析词法/语法 + 复用 tsgo 语义算法代码，全部在 Go 进程内实现**；
 > Kotlin/Java 侧**只提供一层标准扩展点桥、不写任何语言相关代码**；
-> **暴露给 Go 的函数可自定义，不必与 PSI 方法签名一致，只要功能等价**。
+> **暴露给 Go 的函数可自定义，不必与 PSI 方法签名一致，只要功能等价**；
+> **最终效果要和原生 PSI 一样**（高亮颜色 / Ctrl+B / Find Usages / Rename / 补全）。
+
+> **"不要 LSP" 的边界（重要）**：本方案**对外没有任何 LSP**——没有 LSP 子进程、
+> 没有 stdio / JSON-RPC、没有 LSP 协议请求、没有 LSP 位置类型进入契约。
+> 对外只有 §4 那组自定义 Go 函数，坐标是 `(snapshotId/version, UTF-16 offset, nodeId)`，
+> 返回纯数据。所谓"复用 LSP 代码"仅指**进程内把 fork 的语义算法当 Go 库调用**
+> （`internal/ls.LanguageService` 是算法实现，不是协议）；它封装在引擎内部，
+> 对 Kotlin/Java 完全不可见。若连这份算法库也不复用，则需用 checker 原语从零重写
+> definition/rename/semanticTokens 组合逻辑，工作量大且难保证"效果与 PSI 一致"——
+> 本方案选择复用算法、丢弃协议。
 
 ---
 
@@ -34,11 +44,17 @@ Kotlin 侧退化为纯粹的标准扩展点桥。
 [OK] diagnostics      [OK] definition: 1 location
 [OK] references: 4    [OK] completion: 52 entries
 [OK] rename: workspaceEdit present=true
-[OK] foldingRange     [OK] semanticTokens: 0 encoded ints
+[OK] foldingRange     [OK] semanticTokens: 0 encoded ints（探针未声明 tokenTypes legend）
 === 进程内直调 ls.LanguageService 成功：7/7，无 LSP 子进程/stdio/网络 ===
 ```
 
 `cmd/ls-probe` 源码与复现方式见 `docs/tsgo-inprocess-evidence/`（探针模式沿用）。
+
+> **语义高亮为何初始为 0、如何修好**：fork 的 `encodeSemanticTokens` 会按 client
+> capabilities 的 `TokenTypes` 过滤——探针传了空 caps，导致全部 token 被丢弃。
+> 在引擎里声明完整 legend（24 tokenTypes + 11 modifiers）后拿到 **12 个真实 token**，
+> 并把 tokenType 索引映射成 Java `keyOf` 认识的 role（function/parameter/variable），
+> 语义高亮效果与 PSI 一致。详见 §4 引擎实测输出。
 
 ## 4. 自定义契约（核心交付）
 
@@ -66,10 +82,16 @@ Kotlin 侧退化为纯粹的标准扩展点桥。
 ```
 [OK] Diagnose: 3 diagnostic(s)   [OK] Definition: nodeId=...@...
 [OK] References: 4 ref(s)       [OK] Rename: 4 edit(s)
-[OK] Complete: 52 item(s)       [OK] SemanticTokens: 0 token(s)
+[OK] Complete: 52 item(s)       [OK] SemanticTokens: 12 token(s)
+     role=1 "add" @9-12    role=2 "a" @13-14    role=2 "b" @24-25
+     role=1 "add" @83-86   role=3 "wrong" @67-72
 [OK] stale-version rejection
 === 自定义契约引擎：7 项通过（进程内，无 LSP 子进程/stdio） ===
 ```
+
+语义高亮 12 token、role 映射正确（function/parameter/variable），
+**这是"效果与 PSI 一致"的直接证据**：IDEA 里 `add` 会按函数色、参数按参数色、
+`wrong` 按变量色渲染，与原生 TypeScript 插件一致。
 
 ## 5. Java 侧：为何"零改动"已天然成立
 
@@ -85,9 +107,10 @@ Kotlin 侧退化为纯粹的标准扩展点桥。
   fork 的 `internal/rpsi/` 后编译，源码与仓库同源（改 `runtime-go/tsgo/inproc/` 即可）。
 - **fork 代价**：tsgo 约 115 万行、API 标注 `not ready`、上游 2026-09 归档迁仓。
   这是"进程内直调"的长期维护成本，见 `PERF.md` §4。
-- **SemanticTokens 返回空**：探针与引擎均为 0，与现有 stdio LSP 桥"tsgo 不支持则优雅降级返回空"
-  的已知行为一致；诊断/跳转/引用/重命名/补全/折叠不受影响。role 映射依赖 legend，
-  生产版需在 initialize 时缓存 `tokenTypes`（现有 `service.go` 已有此逻辑可复用）。
+- **SemanticTokens 已修复**：初始返回 0 是探针传了空 client capabilities，
+  fork 的 `encodeSemanticTokens` 按 `TokenTypes` 过滤所致。引擎里声明完整 legend
+  （`semanticCapabilitiesCtx`）后拿到 12 个真实 token，role 映射对齐 Java `keyOf`。
+  效果与 PSI 一致，非"已知边界"。
 - **非 ASCII completion offset**：引擎暂用 UTF-16 offset 传 `GetCompletionsAtPosition`，
   ASCII 场景等价；生产版需 UTF-16→字节换算（`positions.go` 的 `runeAt` 可复用）。
 

@@ -59,6 +59,13 @@ func main() {
 
 	tokens, err := e.SemanticTokens(uri, 1)
 	pass("SemanticTokens", err, fmt.Sprintf("%d token(s)", len(tokens)))
+	if len(tokens) == 0 {
+		fmt.Fprintln(os.Stderr, "[FAIL] SemanticTokens returned 0; PSI parity requires real highlight tokens")
+		os.Exit(1)
+	}
+	for _, t := range tokens[:min(8, len(tokens))] {
+		fmt.Printf("     role=%d %q @%d-%d\n", t.Role, t.Name, t.StartUtf16, t.EndUtf16)
+	}
 
 	// 版本校验：过期版本必须被拒绝
 	_, err = e.Diagnose(uri, 999)
