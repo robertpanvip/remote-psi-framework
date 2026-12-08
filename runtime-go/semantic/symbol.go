@@ -22,11 +22,29 @@ const (
 	KindReference  = 2
 )
 
+// SemanticRole 是语义高亮的角色分类（对齐 LSP SemanticTokenTypes 的子集）。
+// 1=函数, 2=参数, 3=变量(引用)。词法级关键字/数字/括号由 SyntaxHighlighter 负责，
+// 这里只标记需要语义信息才能区分的符号。
+const (
+	RoleFunction  = 1
+	RoleParameter = 2
+	RoleVariable  = 3
+)
+
+// SemanticToken 是一个语义高亮区间（UTF-16 code unit）。
+type SemanticToken struct {
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+	Role       int    `json:"role"`
+	Name       string `json:"name,omitempty"`
+}
+
 // Symbol 是一个可解析的符号。
 type Symbol struct {
 	NodeID      uint64
 	Name        string
 	Kind        int
+	Role        int // 语义高亮角色（RoleFunction/RoleParameter/RoleVariable）
 	ParentID    uint64
 	StartUtf16  uint32
 	EndUtf16    uint32
@@ -61,12 +79,19 @@ func Build(parsed *tree.ParseResult, snapshotID, documentVersion uint64) (*Table
 			continue
 		}
 		kind := 0
+		role := 0
 		// 函数/参数 = 定义；标识符 = 引用。
 		// 注意：参数节点的 TypeID 是 TypeParam，标识符是 TypeIdentifier。
 		if n.TypeID == tree.TypeFunction || n.TypeID == tree.TypeParam {
 			kind = KindDefinition
+			if n.TypeID == tree.TypeFunction {
+				role = RoleFunction
+			} else {
+				role = RoleParameter
+			}
 		} else if n.TypeID == tree.TypeIdentifier {
 			kind = KindReference
+			role = RoleVariable
 		}
 		if kind == 0 {
 			continue
@@ -93,7 +118,7 @@ func Build(parsed *tree.ParseResult, snapshotID, documentVersion uint64) (*Table
 		}
 		idx := len(t.symbols)
 		t.symbols = append(t.symbols, Symbol{
-			NodeID: n.NodeID, Name: n.Name, Kind: kind, ParentID: n.ParentID,
+			NodeID: n.NodeID, Name: n.Name, Kind: kind, Role: role, ParentID: n.ParentID,
 			StartUtf16: su, EndUtf16: eu,
 		})
 		t.byID[n.NodeID] = idx
@@ -157,6 +182,19 @@ func (t *Table) Rename(defNodeID uint64, newName string) ([]TextEdit, error) {
 // Symbols 返回全部符号（供客户端/测试枚举 nodeId）。
 func (t *Table) Symbols() []Symbol {
 	return append([]Symbol(nil), t.symbols...)
+}
+
+// SemanticTokens 返回全部语义高亮区间（供 IDE 语义着色消费）。
+// 每个符号的 UTF-16 区间 + 语义角色；词法高亮由 SyntaxHighlighter 另行负责。
+func (t *Table) SemanticTokens() []SemanticToken {
+	out := make([]SemanticToken, 0, len(t.symbols))
+	for _, s := range t.symbols {
+		out = append(out, SemanticToken{
+			StartUtf16: s.StartUtf16, EndUtf16: s.EndUtf16,
+			Role: s.Role, Name: s.Name,
+		})
+	}
+	return out
 }
 
 func (t *Table) SnapshotID() uint64 { return t.snapshotID }

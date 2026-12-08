@@ -13,11 +13,12 @@ import (
 // Service 是对外暴露的 TypeScript 桥接服务。
 // 它内部持有 tsc/tsgo LSP 子进程，对外只提供 Snapshot + 语义 RPC 所需的数据。
 type Service struct {
-	mu      sync.RWMutex
-	lsp     *LspClient
-	outDir  string
-	rootURI string
-	docs    map[string]*docState
+	mu          sync.RWMutex
+	lsp         *LspClient
+	outDir      string
+	rootURI     string
+	docs        map[string]*docState
+	tokenLegend []string // semanticTokensProvider.legend.tokenTypes（initialize 时缓存）
 }
 
 // DocMeta 是一个已打开文档的 Snapshot 元信息。
@@ -189,10 +190,12 @@ func (s *Service) initialize() error {
 		},
 		"workspaceFolders": []map[string]any{{"uri": root, "name": "tsgo-e2e"}},
 	}
-	_, err := s.lsp.Call("initialize", params, 30*time.Second)
+	initResult, err := s.lsp.Call("initialize", params, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("lsp initialize: %w", err)
 	}
+	// 缓存 semanticTokens legend（不支持时留空，SemanticTokens 优雅降级返回空）。
+	s.tokenLegend = parseSemanticTokenLegend(initResult)
 	if err := s.lsp.Notify("initialized", map[string]any{}); err != nil {
 		return fmt.Errorf("lsp initialized: %w", err)
 	}
@@ -571,4 +574,106 @@ func (s *Service) SnapshotPathForUri(uri string) (string, error) {
 
 func snapshotPath(outDir string, snapshotID uint64) string {
 	return fmt.Sprintf("%s/snapshot-%d.bin", strings.TrimRight(outDir, "/"), snapshotID)
+}
+
+// SemanticTokenOut 是语义高亮 token（UTF-16 区间 + 语义角色）。
+// role 对齐 semantic 包：1=function 2=parameter 3=variable。
+type SemanticTokenOut struct {
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+	Role       int    `json:"role"`
+	Name       string `json:"name,omitempty"`
+}
+
+// parseSemanticTokenLegend 从 initialize 结果提取 legend.tokenTypes。
+func parseSemanticTokenLegend(initResult json.RawMessage) []string {
+	if len(initResult) == 0 {
+		return nil
+	}
+	var root struct {
+		Capabilities struct {
+			SemanticTokensProvider struct {
+				Legend struct {
+					TokenTypes []string `json:"tokenTypes"`
+				} `json:"legend"`
+			} `json:"semanticTokensProvider"`
+		} `json:"capabilities"`
+	}
+	if json.Unmarshal(initResult, &root) != nil {
+		return nil
+	}
+	return root.Capabilities.SemanticTokensProvider.Legend.TokenTypes
+}
+
+// semanticRoleForType 把 LSP token type 名映射到本框架的语义角色子集。
+func semanticRoleForType(t string) int {
+	switch strings.ToLower(t) {
+	case "function", "method":
+		return 1
+	case "parameter":
+		return 2
+	case "variable", "property", "enummember":
+		return 3
+	default:
+		return 0
+	}
+}
+
+// SemanticTokens 调用 tsgo 的 textDocument/semanticTokens/full，把 LSP delta 编码
+// 解码成 UTF-16 区间 + 语义角色。tsgo 不支持 semanticTokens 时优雅降级返回空
+// （不破坏诊断/定义/引用/补全等既有能力）。
+func (s *Service) SemanticTokens(uri string) ([]SemanticTokenOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	if len(s.tokenLegend) == 0 {
+		return []SemanticTokenOut{}, nil // 能力未声明，直接降级
+	}
+	raw, err := s.lsp.Call("textDocument/semanticTokens/full", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	}, 30*time.Second)
+	if err != nil {
+		return []SemanticTokenOut{}, nil // LSP 报错（含 MethodNotFound）→ 降级
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return []SemanticTokenOut{}, nil
+	}
+	var res struct {
+		Data []int `json:"data"`
+	}
+	if json.Unmarshal(raw, &res) != nil || len(res.Data) < 5 {
+		return []SemanticTokenOut{}, nil
+	}
+	// LSP delta 编码：每 5 个一组 [dLine, dStart, length, tokenType, tokenModifiers]。
+	// dLine/dStart 是相对上一 token 的增量（同一行 dStart 相对上一 token 起始）。
+	out := make([]SemanticTokenOut, 0, len(res.Data)/5)
+	line, prevStart := 0, 0
+	for i := 0; i+4 < len(res.Data); i += 5 {
+		dl, ds, length, tt := res.Data[i], res.Data[i+1], res.Data[i+2], res.Data[i+3]
+		if dl > 0 {
+			line += dl
+			prevStart = 0
+		}
+		startChar := prevStart + ds
+		prevStart = startChar
+		if tt < 0 || tt >= len(s.tokenLegend) || length <= 0 {
+			continue
+		}
+		role := semanticRoleForType(s.tokenLegend[tt])
+		if role == 0 {
+			continue
+		}
+		start := LspOffsetForPosition(d.text, LspPosition{Line: line, Character: startChar})
+		end := LspOffsetForPosition(d.text, LspPosition{Line: line, Character: startChar + length})
+		if end > len(d.text) {
+			end = len(d.text)
+		}
+		name := ""
+		if start >= 0 && end <= len(d.text) && start < end {
+			name = d.text[start:end]
+		}
+		out = append(out, SemanticTokenOut{StartUtf16: start, EndUtf16: end, Role: role, Name: name})
+	}
+	return out, nil
 }

@@ -71,6 +71,7 @@ type response struct {
 	Usages       []uint64              `json:"usages,omitempty"`
 	Edits        []tsgo.TextEditOut    `json:"edits,omitempty"`
 	Completions  []tsgo.CompletionOut  `json:"completions,omitempty"`
+	SemanticTokens []tsgo.SemanticTokenOut `json:"semanticTokens,omitempty"`
 	ElapsedMs    int64                 `json:"elapsedMs,omitempty"`
 }
 
@@ -83,7 +84,7 @@ func (s *server) dispatch(c *command) response {
 	// 语义操作版本校验（整改 P1-6）：调用方携带 expectedVersion 且 >0 时，
 	// 与文档当前版本不一致的过期请求直接拒绝——不执行 LSP 调用、不返回结果。
 	switch c.Op {
-	case "DIAGNOSE", "DEFINITION", "REFERENCES", "RESOLVE", "FIND_USAGES", "RENAME", "COMPLETE":
+	case "DIAGNOSE", "DEFINITION", "REFERENCES", "RESOLVE", "FIND_USAGES", "RENAME", "COMPLETE", "SEMANTIC_TOKENS":
 		if ev := c.ExpectedVersion.u64(); ev > 0 {
 			d := s.snapshotMeta(c.URI)
 			if d.version != ev {
@@ -165,6 +166,14 @@ func (s *server) dispatch(c *command) response {
 		d := s.snapshotMeta(c.URI)
 		return response{OK: true, SnapshotID: d.snapshotID, Version: d.version,
 			Completions: items, ElapsedMs: elapsed(start)}
+	case "SEMANTIC_TOKENS":
+		tokens, err := s.svc.SemanticTokens(c.URI)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		d := s.snapshotMeta(c.URI)
+		return response{OK: true, SnapshotID: d.snapshotID, Version: d.version,
+			SemanticTokens: tokens, ElapsedMs: elapsed(start)}
 	case "SNAPSHOT_PATH":
 		path, err := s.svc.SnapshotPathForUri(c.URI)
 		if err != nil {

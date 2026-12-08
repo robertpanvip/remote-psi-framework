@@ -37,6 +37,12 @@ sourceText 本地词法扫描补齐用户可感知功能；明确维护“不支
 - Document 可取、文本与 Snapshot 一致、编辑后版本自增且最新文本可观测，供上层推给 Go 重解析。
 - 所有新 EP 均由插件 ClassLoader 从 plugin.xml 加载（测试用反射断言，非同名类误判）。
 
+> **Phase 14（2026-12-08）测试强度升级**：上表中的"缓存"类能力（重命名/导航/查找引用/语义高亮/补全）
+> 此前只测到 EP 注册 + 能力判定；`VfsPluginTest` 的 goto 甚至用 mock RPC。现已新增
+> `RealSemanticFeaturesTest`，用**真实 semanticserver 子进程 + 真实 TcpSemanticRpcClient**
+> 打通语义链路，8 项端到端全部通过，并发现修复 2 个真实 bug。完整覆盖矩阵见
+> [docs/14-功能端到端覆盖矩阵.md](14-功能端到端覆盖矩阵.md)。平台回归现为 **OK (104 tests)**。
+
 ## 3. 不支持清单（方案 A 明确边界）
 
 | 能力 | 原因 | 判定 |

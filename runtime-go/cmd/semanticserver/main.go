@@ -67,6 +67,7 @@ type response struct {
 	Usages          []uint64            `json:"usages,omitempty"`
 	Edits           []semantic.TextEdit `json:"edits,omitempty"`
 	Symbols         []symbolJSON        `json:"symbols,omitempty"`
+	SemanticTokens  []semantic.SemanticToken `json:"semanticTokens,omitempty"`
 	// Phase 11 投影索引字段
 	Generation      uint64              `json:"generation,omitempty"`
 	ProjectEntries  []semantic.SymbolRef `json:"projectEntries,omitempty"`
@@ -152,6 +153,15 @@ func (s *server) dispatch(c *command) response {
 		sid, ver := d.snapshotID, d.version
 		s.mu.RUnlock()
 		return response{OK: true, SnapshotID: sid, Version: ver, Symbols: out}
+
+	case "SEMANTIC_TOKENS":
+		s.mu.RLock()
+		d := s.docs[c.DocumentID.u64()]
+		if d == nil { s.mu.RUnlock(); return response{OK: false, Error: "document not open"} }
+		tokens := d.table.SemanticTokens()
+		sid, ver := d.snapshotID, d.version
+		s.mu.RUnlock()
+		return response{OK: true, SnapshotID: sid, Version: ver, SemanticTokens: tokens}
 
 	// ---- Phase 11：跨文档投影索引（Java 一次性拉走，本地零 RPC 查询）----
 	case "PROJECT_GENERATION":

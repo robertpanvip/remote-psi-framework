@@ -13,6 +13,8 @@
         <lang.fileViewProviderFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteFileViewProviderFactory"/>
         <gotoDeclarationHandler implementation="dev.remotepsi.psi.RemoteGotoDeclarationHandler"/>
         <annotator language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteDiagnosticAnnotator"/>
+        <!-- 语义高亮：符号级着色（函数/参数/变量），来自 Go 语义模型的 token 缓存，零 RPC -->
+        <annotator language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteSemanticHighlightAnnotator"/>
         <completion.contributor language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteCompletionContributor"/>
         <!-- 方案 A：用户可感知的 PSI 功能（纯 Snapshot 扫描 / 本地词法，零 RPC） -->
         <lang.syntaxHighlighterFactory language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteSyntaxHighlighterFactory"/>

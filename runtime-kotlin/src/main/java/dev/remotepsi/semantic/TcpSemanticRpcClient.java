@@ -48,9 +48,23 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
     // 补全缓存：uri -> offset -> items（只缓存当前 snapshot/version 的结果）
     private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, CompletionItem[]>> completionCache =
             new ConcurrentHashMap<>();
+    // 语义高亮 token 缓存：uri -> (snapshotId, version, tokens)，换代整体作废。
+    private final ConcurrentHashMap<String, SemanticTokensCacheEntry> semanticTokensCache = new ConcurrentHashMap<>();
+    // Phase 7 同步 rename/findUsages 的预取缓存：异步结果落到本地，同步接口只读缓存（零 RPC、零阻塞）。
+    private volatile RenameEdits cachedRenameEdits = null;
+    private volatile long[] cachedUsages = new long[0];
     // Phase 11 跨文档投影索引：一次性从 Go 拉快照，本地零 RPC 查询；换代整体作废。
     private volatile ProjectedIndex projectedIndex = ProjectedIndex.empty();
     private final AtomicLong projectGeneration = new AtomicLong(0);
+
+    private static final class SemanticTokensCacheEntry {
+        final long snapshotId;
+        final long version;
+        final SemanticToken[] tokens;
+        SemanticTokensCacheEntry(long s, long v, SemanticToken[] t) {
+            this.snapshotId = s; this.version = v; this.tokens = t;
+        }
+    }
 
     private static final class DiagnosticsCacheEntry {
         final long snapshotId;
@@ -74,7 +88,18 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         if (!Json.asBool(r.get("ok"))) throw new IOException("OPEN failed: " + r.get("error"));
         this.snapshotId = snapshotId;
         this.version = version;
+        invalidateSemanticCaches();
         invalidateProjection(); // 换代：旧投影作废，允许重新预取
+    }
+
+    /** 一次性清空全部随 Snapshot 换代失效的语义缓存。 */
+    private void invalidateSemanticCaches() {
+        resolveCache.clear();
+        diagnosticsCache.clear();
+        completionCache.clear();
+        semanticTokensCache.clear();
+        cachedRenameEdits = null;
+        cachedUsages = new long[0];
     }
 
     /** 打开一个 tsgo 桥接文档（uri + Snapshot + LSP didOpen）。 */
@@ -88,9 +113,7 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         this.uri = uri;
         this.snapshotId = snapshotId;
         this.version = version;
-        resolveCache.clear();
-        diagnosticsCache.clear();
-        completionCache.clear();
+        invalidateSemanticCaches();
         invalidateProjection(); // 换代：旧投影作废
     }
 
@@ -108,9 +131,7 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
     public void switchSnapshot(long snapshotId, long version) {
         this.snapshotId = snapshotId;
         this.version = version;
-        resolveCache.clear();
-        diagnosticsCache.clear();
-        completionCache.clear();
+        invalidateSemanticCaches();
         invalidateProjection(); // 换代：旧投影作废
     }
 
@@ -421,9 +442,94 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         return items == null ? new CompletionItem[0] : items;
     }
 
-    // SemanticRpcClient 契约的其余方法：第一版保持空/非阻塞
-    @Override public long[] findUsages(long s, long v, long n) { return new long[0]; }
-    @Override public TextEdit[] rename(long s, long v, long n, String name) { return new TextEdit[0]; }
+    // ------- 语义高亮 token（后台预取 + 本地缓存）-------
+
+    /** 后台预取语义 token 到缓存；同步接口只读缓存，EDT 零阻塞。 */
+    public CompletableFuture<Void> prefetchSemanticTokens() {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        final String uri = this.uri;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                String req;
+                if (uri != null) {
+                    req = Json.cmd("SEMANTIC_TOKENS", "uri", uri,
+                            "expectedVersion", java.lang.Long.toUnsignedString(expectedVer));
+                } else {
+                    req = Json.cmd("SEMANTIC_TOKENS", "documentId", documentId);
+                }
+                Map<String, Object> r = channel.call(req);
+                if (staleRejected(r)) { staleDiscarded.incrementAndGet(); return null; }
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("SEMANTIC_TOKENS: " + r.get("error"));
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                        || Json.asLong(r.get("version")) != expectedVer) {
+                    staleDiscarded.incrementAndGet();
+                    return null;
+                }
+                String cacheKey = uri == null ? "doc:" + documentId : uri;
+                java.util.List<SemanticToken> out = new ArrayList<>();
+                for (Object o : Json.asArray(r.get("semanticTokens"))) {
+                    Map<String, Object> m = Json.asObject(o);
+                    out.add(new SemanticToken(
+                            (int) Json.asLong(m.get("startUtf16")),
+                            (int) Json.asLong(m.get("endUtf16")),
+                            (int) Json.asLong(m.get("role")),
+                            m.get("name") == null ? "" : String.valueOf(m.get("name"))));
+                }
+                semanticTokensCache.put(cacheKey, new SemanticTokensCacheEntry(
+                        expectedSnap, expectedVer, out.toArray(new SemanticToken[0])));
+                return null;
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    @Override
+    public CompletableFuture<Void> prefetchSemanticTokens(String uri) {
+        return prefetchSemanticTokens();
+    }
+
+    @Override
+    public SemanticToken[] semanticTokens(long snapshotId, long version, String uri) {
+        if (snapshotId != this.snapshotId || version != this.version) return new SemanticToken[0];
+        String cacheKey = uri == null ? "doc:" + documentId : uri;
+        SemanticTokensCacheEntry e = semanticTokensCache.get(cacheKey);
+        if (e == null || e.snapshotId != snapshotId || e.version != version) return new SemanticToken[0];
+        return e.tokens;
+    }
+
+    // ------- 同步契约方法：只读预取缓存，零 RPC、零阻塞 -------
+
+    /**
+     * 把异步 rename 结果落到本地缓存，供同步 {@link #rename} 读取。
+     * IDE 重命名处理器在 WriteCommandAction 中先调用本方法预取并等待，
+     * 随后同步接口立即从缓存返回。
+     */
+    public CompletableFuture<RenameEdits> prefetchRename(long nodeId, String newName) {
+        return renameAsync(nodeId, newName).thenApply(edits -> {
+            cachedRenameEdits = edits;
+            return edits;
+        });
+    }
+
+    /** 把异步 findUsages 结果落到本地缓存，供同步 {@link #findUsages} 读取。 */
+    public CompletableFuture<long[]> prefetchUsages(long nodeId) {
+        return findUsagesAsync(nodeId).thenApply(usages -> {
+            cachedUsages = usages;
+            return usages;
+        });
+    }
+
+    @Override public long[] findUsages(long s, long v, long n) {
+        if (s != this.snapshotId || v != this.version) return new long[0];
+        return cachedUsages;
+    }
+
+    @Override public TextEdit[] rename(long s, long v, long n, String name) {
+        if (s != this.snapshotId || v != this.version) return new TextEdit[0];
+        RenameEdits e = cachedRenameEdits;
+        if (e == null || e.isStale(s, v)) return new TextEdit[0];
+        return e.edits;
+    }
 
     @Override public void close() {
         pool.shutdownNow();

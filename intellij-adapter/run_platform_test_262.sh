@@ -46,6 +46,8 @@ PHASE8_SNAPS=$(ls "$SNAP_DIR"/snapshot-61*.bin 2>/dev/null | tr '\n' ',' | sed '
 echo "===== [1/4] 生成 v2 快照 ====="
 mkdir -p "$SNAP_DIR"
 (cd "$ROOT/runtime-go" && go build -o "$ROOT/integration/gowriter" ./cmd/gowriter)
+# 真实语义 RPC 端到端测试依赖：编译 semanticserver 供测试类通过反射拉起
+(cd "$ROOT/runtime-go" && go build -o "$ART/semanticserver" ./cmd/semanticserver)
 
 # ShmTransportTest 依赖：后台 shmserver 向 /dev/shm arena 持续逐代发布（interval 400ms，
 # -continuous 覆盖 IDEA 平台启动时间——启动本身 >> 10s，固定代会在测试运行前发布完）。
@@ -96,6 +98,8 @@ rm -rf "$OUT" && mkdir -p "$OUT/test"
 if ! "$JDK/bin/javac" -cp "$CP" -d "$OUT" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/Json.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/ProjectedIndex.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/TcpRpcChannel.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/TcpSemanticRpcClient.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/ControlChannel.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/SnapshotLifecycle.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java" \
@@ -173,6 +177,7 @@ JAVA_OPTS+=(
   -Dremote.psi.phase8.snapshots="$PHASE8_SNAPS"
   -Dremote.psi.shm.arena="$SHM_ARENA"
   -Dremote.psi.shm.cmd.arena="$SHM_CMD_ARENA"
+  -Dremote.psi.semanticserver="$ART/semanticserver"
   -Drpsi.idea.dump.out="$ART/idea-dump.txt"
   -Drpsi.go.dump.out="$ART/go-dump.txt"
   -Drpsi.toml.idea.dump.out="$ART/toml-idea-dump.txt"
@@ -193,6 +198,7 @@ printf -- '-cp "%s"\n' "$RUN_CP:$OUT/remotepsi-adapter.jar:$OUT/test/remotepsi-t
   dev.remotepsi.psi.RemoteAstNodeTest \
   dev.remotepsi.psi.RemoteWriteOpTest \
   dev.remotepsi.psi.ProjectedIndexPlatformTest \
+  dev.remotepsi.psi.RealSemanticFeaturesTest \
   dev.remotepsi.psi.ShmTransportTest \
   dev.remotepsi.reader.SnapshotValidatorTest \
   org.intellij.sdk.language.SimpleParsingDumpTest \

@@ -43,7 +43,11 @@ public final class RemoteRenameProcessor extends RenamePsiElementProcessorBase {
                 remote.getNodeId(), newName);
         if (edits == null || edits.length == 0) return;
 
-        VirtualFile vf = element.getContainingFile().getVirtualFile();
+        // 用 factory 的权威文件：引用节点（TYPE_IDENTIFIER）的 containingFile 可能为 null，
+        // 直接 element.getContainingFile() 会 NPE（实测发现并修复的真实 bug）。
+        com.intellij.psi.PsiFile container = element.getContainingFile();
+        if (container == null) container = factory.getFile();
+        VirtualFile vf = container.getVirtualFile();
         if (vf == null) return;
         Document doc = FileDocumentManager.getInstance().getDocument(vf);
         if (doc == null) return;

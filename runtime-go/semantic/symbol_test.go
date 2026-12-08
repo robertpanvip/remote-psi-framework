@@ -131,6 +131,56 @@ func applyEdits(t *testing.T, src string, edits []TextEdit) string {
 	return out
 }
 
+func TestSemanticTokensRolesAndRanges(t *testing.T) {
+	src := "func add(a, b) { return a; }"
+	p := tree.Parse(src)
+	tbl, err := Build(p, 1, 1)
+	if err != nil { t.Fatal(err) }
+
+	tokens := tbl.SemanticTokens()
+	// 符号：函数 add、参数 a、参数 b、引用 a（return 后）= 4 个
+	if len(tokens) != 4 {
+		t.Fatalf("expected 4 semantic tokens, got %d: %+v", len(tokens), tokens)
+	}
+	byName := map[string]SemanticToken{}
+	for _, tk := range tokens { byName[tk.Name] = tk }
+
+	fn := byName["add"]
+	if fn.Role != RoleFunction { t.Fatalf("add role = %d, want RoleFunction", fn.Role) }
+	if utf16Slice(src, fn.StartUtf16, fn.EndUtf16) != "add" {
+		t.Fatalf("function token range = %q", utf16Slice(src, fn.StartUtf16, fn.EndUtf16))
+	}
+	// 参数 a 与引用 a 同名：应产生两个 token，一个 PARAMETER 一个 VARIABLE。
+	var paramA, refA *SemanticToken
+	for i := range tokens {
+		if tokens[i].Name != "a" { continue }
+		if tokens[i].Role == RoleParameter { paramA = &tokens[i] }
+		if tokens[i].Role == RoleVariable { refA = &tokens[i] }
+	}
+	if paramA == nil || refA == nil {
+		t.Fatalf("expected both PARAMETER and VARIABLE token for 'a', got %+v", tokens)
+	}
+	if refA.StartUtf16 <= paramA.StartUtf16 {
+		t.Fatal("variable 'a' should be after parameter 'a' in source")
+	}
+}
+
+func TestSemanticTokensChinese(t *testing.T) {
+	src := "func 加法(甲) { return 甲; }"
+	p := tree.Parse(src)
+	tbl, err := Build(p, 1, 1)
+	if err != nil { t.Fatal(err) }
+	tokens := tbl.SemanticTokens()
+	if len(tokens) != 3 {
+		t.Fatalf("expected 3 tokens (fn/param/ref), got %d: %+v", len(tokens), tokens)
+	}
+	for _, tk := range tokens {
+		want := map[int]string{RoleFunction: "加法", RoleParameter: "甲", RoleVariable: "甲"}[tk.Role]
+		got := utf16Slice(src, tk.StartUtf16, tk.EndUtf16)
+		if got != want { t.Fatalf("role %d text %q want %q", tk.Role, got, want) }
+	}
+}
+
 func TestNoSpuriousEdits(t *testing.T) {
 	src := "func add(a) { return a; }"
 	p := tree.Parse(src)

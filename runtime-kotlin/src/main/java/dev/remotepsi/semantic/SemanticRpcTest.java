@@ -85,12 +85,38 @@ public final class SemanticRpcTest {
             // isStale(curSnap, curVer)：以当前版本为基准判断结果是否过期
             check(!ren.isStale(8300, 1), "rename 结果相对当前版本未过期");
 
+            // --- 3b. 同步 rename/findUsages（预取到缓存后只读，IDE 处理器路径） ---
+            rpc.prefetchRename(paramA, "x").get(5, TimeUnit.SECONDS);
+            SemanticRpcClient.TextEdit[] syncEdits = rpc.rename(8300, 1, paramA, "x");
+            check(syncEdits.length == 2, "同步 rename() 从预取缓存返回 2 个 TextEdit");
+            rpc.prefetchUsages(paramA).get(5, TimeUnit.SECONDS);
+            long[] syncUsages = rpc.findUsages(8300, 1, paramA);
+            check(syncUsages.length == 1 && syncUsages[0] == refA,
+                    "同步 findUsages() 从预取缓存返回 1 个引用");
+
+            // --- 3c. 语义高亮 token（后台预取 + 只读缓存） ---
+            rpc.prefetchSemanticTokens().get(5, TimeUnit.SECONDS);
+            SemanticRpcClient.SemanticToken[] tokens = rpc.semanticTokens(8300, 1, null);
+            check(tokens.length == 4, "语义 token 4 个 (add/a/b/a): " + tokens.length);
+            int fnRoles = 0, paramRoles = 0, varRoles = 0;
+            for (SemanticRpcClient.SemanticToken tk : tokens) {
+                if (tk.role == 1) fnRoles++;
+                else if (tk.role == 2) paramRoles++;
+                else if (tk.role == 3) varRoles++;
+            }
+            check(fnRoles == 1 && paramRoles == 2 && varRoles == 1,
+                    "语义角色分布 function=1/parameter=2/variable=1");
+
             // --- 4. 过期结果丢弃 ---
             rpc.switchSnapshot(8301, 2); // 模拟切换到新 Snapshot
             Long staleResolve = rpc.resolve(8300, 1, refA); // 用旧版本请求
             check(staleResolve == null, "过期版本的 resolve 返回 null（丢弃）");
             check(ren.isStale(8301, 2), "切换后旧 rename 结果 isStale=true");
             check(rpc.cachedResolveCount() == 0, "切换 Snapshot 后缓存被清空");
+            check(rpc.semanticTokens(8300, 1, null).length == 0,
+                    "过期版本的语义 token 缓存被丢弃");
+            check(rpc.rename(8300, 1, paramA, "x").length == 0,
+                    "过期版本的同步 rename 返回空");
 
             // --- 5. 三组性能对照（含 P50/P95/P99） ---
             System.out.println("-- 性能对照（N=200 次 resolve）--");

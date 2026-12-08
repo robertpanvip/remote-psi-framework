@@ -48,6 +48,19 @@ public interface SemanticRpcClient {
     }
 
     /**
+     * 语义高亮 token（区别于 {@code SyntaxHighlighter} 的词法着色）：
+     * 由语义模型按符号角色给出区间。后台预取，本地只读缓存，零阻塞。
+     */
+    default java.util.concurrent.CompletableFuture<Void> prefetchSemanticTokens(String uri) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    /** 只读语义高亮 token 缓存；无缓存返回空数组。 */
+    default SemanticToken[] semanticTokens(long snapshotId, long version, String uri) {
+        return new SemanticToken[0];
+    }
+
+    /**
      * Phase 11：本地跨文档投影索引（零 RPC）。默认空，真实实现由
      * TcpSemanticRpcClient 后台预取后覆盖。消费方（引用解析/符号搜索）只读此表。
      */
@@ -87,6 +100,21 @@ public interface SemanticRpcClient {
             this.kind = kind;
             this.detail = detail;
             this.sortText = sortText;
+        }
+    }
+
+    /** 语义高亮 token DTO。role: 1=function 2=parameter 3=variable（对齐 Go Role*）。 */
+    final class SemanticToken {
+        public final int startUtf16;
+        public final int endUtf16;
+        public final int role;
+        public final String name;
+
+        public SemanticToken(int startUtf16, int endUtf16, int role, String name) {
+            this.startUtf16 = startUtf16;
+            this.endUtf16 = endUtf16;
+            this.role = role;
+            this.name = name;
         }
     }
 

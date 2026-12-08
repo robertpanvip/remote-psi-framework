@@ -18,6 +18,7 @@ javac -d "$CLASSES" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/lifecycle/Json.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/document/DocumentMirror.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/document/TextEdit.java" \
+  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/ProjectedIndex.java" \
   "$ROOT/intellij-adapter/src/main/java/dev/remotepsi/psi/SemanticRpcClient.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/TcpRpcChannel.java" \
   "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/semantic/TcpSemanticRpcClient.java" \
