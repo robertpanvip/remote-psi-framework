@@ -139,6 +139,55 @@ public class RealPsiByIdExecutorTest extends BasePlatformTestCase {
         System.out.println("[REAL-EXEC] OK references: decl#" + decl + " refs=" + refs.length);
     }
 
+    /** 4b. O(1) 邻接缓存正确性：每个 id 的 parent/children/sibling 与真实 AST 逐一对拍。 */
+    public void testAdjacencyCacheMatchesAst() throws Exception {
+        load();
+        PsiHandleRegistry reg = executor.registry();
+        int n = reg.size();
+        for (long id = 0; id < n; id++) {
+            com.intellij.lang.ASTNode node = reg.node(id);
+            assertNotNull("node " + id, node);
+            // parent
+            com.intellij.lang.ASTNode astParent = node.getTreeParent();
+            long expParent = astParent == null ? PsiHandleRegistry.NULL_ID : reg.idOfNode(astParent);
+            assertEquals("parent cached == AST", expParent, reg.parentId(id));
+            // first/last child
+            com.intellij.lang.ASTNode fc = node.getFirstChildNode();
+            long expFirst = fc == null ? PsiHandleRegistry.NULL_ID : reg.idOfNode(fc);
+            assertEquals("firstChild cached == AST", expFirst, reg.firstChildId(id));
+            com.intellij.lang.ASTNode lc = node.getLastChildNode();
+            long expLast = lc == null ? PsiHandleRegistry.NULL_ID : reg.idOfNode(lc);
+            assertEquals("lastChild cached == AST", expLast, reg.lastChildId(id));
+            // siblings
+            com.intellij.lang.ASTNode nx = node.getTreeNext();
+            long expNext = nx == null ? PsiHandleRegistry.NULL_ID : reg.idOfNode(nx);
+            assertEquals("nextSibling cached == AST", expNext, reg.nextSiblingId(id));
+            com.intellij.lang.ASTNode pv = node.getTreePrev();
+            long expPrev = pv == null ? PsiHandleRegistry.NULL_ID : reg.idOfNode(pv);
+            assertEquals("prevSibling cached == AST", expPrev, reg.prevSiblingId(id));
+            // children 数组
+            long[] cachedKids = reg.childrenIds(id);
+            int k = 0;
+            for (com.intellij.lang.ASTNode c = node.getFirstChildNode(); c != null; c = c.getTreeNext()) k++;
+            assertEquals("children count cached == AST", k, cachedKids.length);
+        }
+        System.out.println("[REAL-EXEC] OK adjacency cache matches AST for " + n + " handles");
+    }
+
+    /** 4c. O(1) 性能：大量重复 getParentById 调用耗时与节点数无关（宽松上限，仅防 O(n) 退化）。 */
+    public void testParentByIdIsConstantTime() throws Exception {
+        load();
+        PsiHandleRegistry reg = executor.registry();
+        int n = reg.size();
+        long last = n - 1;
+        long sum = 0;
+        long t0 = System.nanoTime();
+        for (int i = 0; i < 50_000; i++) sum += reg.parentId(last);
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue("parentId must be O(1) array read, took " + ms + "ms", ms < 2000);
+        System.out.println("[REAL-EXEC] OK parentId O(1): 50k calls in " + ms + "ms (n=" + n + ", sum=" + sum + ")");
+    }
+
     /** 4. 读锁：真实 executor 的每次 byId 调用都在 IDEA 读锁内（假表无此约束）。 */
     public void testReadLockEnforced() throws Exception {
         load();

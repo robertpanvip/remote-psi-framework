@@ -16,7 +16,6 @@
 // 显式注入 SemanticUtil::referencesFor 对齐。真实插件里由语言扩展点自然提供。
 package org.intellij.sdk.language.semantic
 
-import com.intellij.lang.ASTNode
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiNamedElement
@@ -37,49 +36,23 @@ class PsiByIdService @JvmOverloads constructor(
 
     // ── 导航方法：返回 PSI 元素的地方一律返回 id ──────────────────────────────
 
-    /** PsiElement.getParent() -> getParentById(id)。 */
-    fun getParentById(id: Long): Long {
-        val node = astOf(id) ?: return PsiHandleRegistry.NULL_ID
-        val p = node.treeParent ?: return PsiHandleRegistry.NULL_ID
-        return reg.idOf(p.psi)
-    }
+    /** PsiElement.getParent() -> getParentById(id)。O(1) 读预建邻接缓存。 */
+    fun getParentById(id: Long): Long = reg.parentId(id)
 
-    /** PsiElement.getChildren() -> getChildrenById(id)（走 AST，完整含叶子 token）。 */
-    fun getChildrenById(id: Long): LongArray {
-        val node = astOf(id) ?: return LongArray(0)
-        val out = ArrayList<Long>()
-        var c = node.firstChildNode
-        while (c != null) {
-            val psi = c.psi
-            if (psi != null) out.add(reg.idOf(psi))
-            c = c.treeNext
-        }
-        return LongArray(out.size) { i -> out[i] }
-    }
+    /** PsiElement.getChildren() -> getChildrenById(id)（含叶子 token）。O(1) 读缓存。 */
+    fun getChildrenById(id: Long): LongArray = reg.childrenIds(id)
 
-    /** PsiElement.getFirstChild() -> getFirstChildById(id)。 */
-    fun getFirstChildById(id: Long): Long {
-        val c = astOf(id)?.firstChildNode ?: return PsiHandleRegistry.NULL_ID
-        return reg.idOf(c.psi)
-    }
+    /** PsiElement.getFirstChild() -> getFirstChildById(id)。O(1)。 */
+    fun getFirstChildById(id: Long): Long = reg.firstChildId(id)
 
-    /** PsiElement.getLastChild() -> getLastChildById(id)。 */
-    fun getLastChildById(id: Long): Long {
-        val c = astOf(id)?.lastChildNode ?: return PsiHandleRegistry.NULL_ID
-        return reg.idOf(c.psi)
-    }
+    /** PsiElement.getLastChild() -> getLastChildById(id)。O(1)。 */
+    fun getLastChildById(id: Long): Long = reg.lastChildId(id)
 
-    /** PsiElement.getNextSibling() -> getNextSiblingById(id)。 */
-    fun getNextSiblingById(id: Long): Long {
-        val s = astOf(id)?.treeNext ?: return PsiHandleRegistry.NULL_ID
-        return reg.idOf(s.psi)
-    }
+    /** PsiElement.getNextSibling() -> getNextSiblingById(id)。O(1)。 */
+    fun getNextSiblingById(id: Long): Long = reg.nextSiblingId(id)
 
-    /** PsiElement.getPrevSibling() -> getPrevSiblingById(id)。 */
-    fun getPrevSiblingById(id: Long): Long {
-        val s = astOf(id)?.treePrev ?: return PsiHandleRegistry.NULL_ID
-        return reg.idOf(s.psi)
-    }
+    /** PsiElement.getPrevSibling() -> getPrevSiblingById(id)。O(1)。 */
+    fun getPrevSiblingById(id: Long): Long = reg.prevSiblingId(id)
 
     /** PsiElement.getContainingFile() -> getContainingFileById(id)。 */
     fun getContainingFileById(id: Long): Long {
@@ -101,8 +74,6 @@ class PsiByIdService @JvmOverloads constructor(
         )
         return LongArray(found.size) { i -> reg.idOf(found.elementAt(i)) }
     }
-
-    private fun astOf(id: Long): ASTNode? = reg.node(id)
 
     // ── 语义方法：PSI 插件功能的核心，全部 id 化 ───────────────────────────────
 

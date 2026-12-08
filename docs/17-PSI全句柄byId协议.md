@@ -183,6 +183,28 @@ Go→Kotlin 跨进程（run_byid_cross.sh）：3/3
 回归：PsiByIdHandleTest 6/6、SemanticEcosystemTest 7/7、go test ./... 全绿
 ```
 
+## 8c. 阶段 0 编译验证闭环（2026-12-09，上次中断后补做）
+
+用户锁定路线：**共享内存 + getById**（保留 shm 环，byId 逐步接管），阶段 0 =
+验证 `Remote*` 那批 Java→Kotlin 迁移（上次编译验证被中断，结果未确认）。本轮补做并**全绿**：
+
+- **编译层**：`build_main_kotlin.sh`（2026.2 SDK + JDK25，kotlinc 15 Kotlin + 28 Java
+  双向符号解析 → javac 28 Java）通过，产出 **120 classes**，无错误，仅 3 条 deprecation
+  警告（`FileTypeFactory` 已废弃 ×2、`RemoteLanguage` 构造器 deprecated ×1——与原 Java 行为一致）。
+- **产物层**：10 个迁移类（RemoteBraceMatcher/DocumentationProvider/FileIconProvider/
+  FileType/FileTypeFactory/FindUsagesProvider/Language/SemanticHighlightAnnotator/
+  SyntaxHighlighterFactory/TokenTypes）class 全部产出；`plugin.xml` 注册的 15 个类逐一可在产物中定位。
+- **跨语言引用层**：Java 测试/main 对 `RemoteLanguage.getInstance`、`new RemoteLanguage`
+  等符号的调用全部解析（Kotlin 侧 `@JvmStatic` 生效）。
+- **语义对拍层**：4 个新迁移类（Language/DocumentationProvider/FindUsagesProvider/
+  SemanticHighlightAnnotator）与原 Java 版逐方法对拍等价（`engineId` 单例表、`keyOf`/ROLE
+  常量、nullable 签名、静态工具方法均一致）。
+- **运行时实例化层**：`javap` 确认 plugin.xml 里 7 个 Kotlin 扩展点类均有 public 无参构造器
+  （反射实例化前提）；`RemoteFileType`(private+INSTANCE)/`RemoteLanguage`(有参+getInstance)/
+  `RemoteTokenTypes`(object) 三者无 public 无参构造是**原 Java 即如此、且不在 plugin.xml**，非回归。
+
+结论：阶段 0 通过，`Remote*` Kotlin 化无悬空引用、无行为漂移，可作为阶段 1（建树链路进 main）的稳定基线。
+
 ## 9. 剩余工程项
 
 1. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前真实树用 AST 前序 id、跨进程假表用约定 id，

@@ -39,6 +39,7 @@ KOTLIN_STDLIB=$(ls "$ART/idea-2026.2-full/plugins/Kotlin/kotlinc/lib"/kotlin-std
 mkdir -p "$OUT/ctest"
 JAVA_HOME="$JDK" "$KC" -jvm-target 21 -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
   "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByIdCommandServer.kt \
+  "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByidTreeService.kt \
   "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiHandleRegistry.kt \
   "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiByIdService.kt \
   "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/RealPsiByIdExecutor.kt 2>&1 | head -40

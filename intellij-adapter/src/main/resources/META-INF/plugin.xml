@@ -28,4 +28,8 @@
         <renamePsiElementProcessor implementation="dev.remotepsi.psi.RemoteRenameProcessor"/>
         <lang.documentationProvider language="RemotePSI" implementationClass="dev.remotepsi.psi.RemoteDocumentationProvider"/>
     </extensions>
+
+    <!-- byId 树服务（Kotlin）：Go/Rust 经反向 SPSC 环发纯整数 getXxxById 命令，
+         本服务持有原生 PSI 树、只提供树操作 API，零语言语义。随 IDEA 应用生命周期托管。 -->
+    <applicationService serviceImplementation="dev.remotepsi.psi.ByidTreeService"/>
 </idea-plugin>

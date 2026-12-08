@@ -23,8 +23,12 @@ CP=$(ls "$CPDIR"/*.jar | tr '\n' ':')
 rm -rf "$OUT" && mkdir -p "$OUT/test"
 
 echo "===== [1/3] 真实 SDK 编译适配层 (Java $(javac -version 2>&1 | awk '{print $2}')) ====="
+# 修复基线 bug：RemotePsiSession/RuntimeParseBridge 依赖 dev.remotepsi.runtime/lifecycle/
+# document/semantic/shm 等类，须一并编译（排除 *Test.java 与命令行入口 Main/Bench）。
+RT_SRC=$(find "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi" -name "*.java" \
+  ! -name "*Test.java" ! -name "Main.java" ! -name "*Bench.java" | tr '\n' ' ')
 javac -cp "$CP" -d "$OUT" \
-  "$ROOT/runtime-kotlin/src/main/java/dev/remotepsi/reader/SnapshotReader.java" \
+  $RT_SRC \
   "$HERE"/src/main/java/dev/remotepsi/psi/*.java
 
 echo "===== [2/3] 编译测试 ====="

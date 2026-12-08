@@ -17,9 +17,9 @@ import com.intellij.psi.PsiFile
 import dev.remotepsi.psi.ByIdCommandServer
 
 /** 接真实原生 PSI 树的 ByIdExecutor，取代跨进程探针里的假表。 */
-class RealPsiByIdExecutor(
+class RealPsiByIdExecutor @JvmOverloads constructor(
     file: PsiFile,
-    rp: PsiByIdService.ReferenceProvider
+    rp: PsiByIdService.ReferenceProvider = PsiByIdService.ReferenceProvider { e -> e.references }
 ) : ByIdCommandServer.ByIdExecutor {
 
     private val reg = PsiHandleRegistry()

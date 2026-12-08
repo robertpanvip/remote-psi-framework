@@ -127,6 +127,10 @@ class ByIdCommandServer private constructor(
             return ids
         }
 
+        /** 编码一条错误响应帧：[u32 status=1][u32 count=0]（未绑定文档等错误路径）。 */
+        @JvmStatic
+        fun encodeError(): ByteArray = encode(1, LongArray(0))
+
         /** 编码请求帧：[u32 op][u32 argc][u64 args...]，供测试构造。 */
         @JvmStatic
         fun encodeRequest(op: Int, vararg args: Long): ByteArray {
