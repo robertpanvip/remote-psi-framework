@@ -35,7 +35,8 @@ echo "===== 2. compile PoC ====="
 "$JDK/bin/javac" -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
   "$HERE"/src/test/java/org/intellij/sdk/language/*.java \
   "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java \
-  "$HERE"/src/test/java/org/intellij/sdk/language/semantic/*.java 2>&1 | head -40 || exit 1
+  "$HERE"/src/test/java/org/intellij/sdk/language/semantic/*.java \
+  "$HERE"/src/test/java/org/intellij/sdk/language/toml/*.java 2>&1 | head -40 || exit 1
 
 echo "===== 3. run PoC on IDEA 2026.2 ====="
 cd "$ART"

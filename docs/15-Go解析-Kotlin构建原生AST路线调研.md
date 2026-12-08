@@ -2,7 +2,8 @@
 
 > 分支：`research/pk-builder-native-ast`
 > 日期：2026-12-08
-> 状态：**调研 + 最小 PoC 已完成；结论：路线可行，但需正视 PSI 层与增量解析的工作量**
+> 状态：**调研 + 最小 PoC + 语义生态全面适配已完成（Simple 7/7、TOML 4/4）；
+> 结论：路线可行，树导航与语义生态均可在原生 AST 上实现；增量解析仍需专门设计**
 
 ## 1. 为什么调研这条路线
 
@@ -194,7 +195,71 @@ file.getChildren().length=1, direct[0].class=ASTWrapperPsiElement, isValid=true
 - 若目标只是"让 `getNode()` 可用 + Folding/Annotator 能跑"，**在现有方案上补齐 ASTNode
   代理**可能成本更低；本路线的价值在于**长期把 AST 所有权交还平台**，减少持续适配负担。
 
-## 6. 环境备注
+## 6. 语义生态全面适配（2026-12-09，Simple + TOML）
+
+在已验证的「Go 事件 → PsiBuilder 原生 AST」之上，补齐语义生态并端到端测试。
+用户选定路线：**Java 侧标准 PSI 实现**（Go 只输出语法 + token，语义由 Java 侧
+标准 IntelliJ 扩展点基于原生 AST 计算），**Simple + TOML 两个语言都做**。
+
+### 6.1 一个决定实现形态的关键事实
+
+> **IntelliJ 叶子 token 节点固定用 `LeafPsiElement` 包装，`ParserDefinition.createElement`
+> 只对复合节点生效。** 因此 KEY/VALUE/SEPARATOR 这类叶子无法通过 `createElement`
+> 换成自定义 PSI 类；叶子的语义必须走 `PsiReferenceContributor`。复合节点
+> （PROPERTY / TABLE / KEY_VALUE）则可由 `createElement` 分派到具体 PSI 类。
+
+这一点纠正了最初「所有节点都能用 createElement 分派具体类」的假设，直接决定了
+Simple 用 `PsiReferenceContributor`、TOML 直接复用官方具体 PSI 类的实现形态。
+
+### 6.2 Simple 语言（自建具体 PSI 类 + 自建语义扩展点）
+
+| 功能 | 实现 | 验证结果 |
+|---|---|---|
+| 具体 PSI 类 | PROPERTY → `SimplePropertyElement implements PsiNamedElement`（`createElement` 分派） | 3/3 PROPERTY 分派成功，`getNode().getPsi()==self` |
+| PsiTreeUtil 遍历 | 原生 AST + 统一语言 | `findChildrenOfType` 命中具体类 |
+| PsiReference | VALUE 叶子 → `PsiReferenceContributor` 贡献 `SimpleValueReference` | `bar→PROPERTY bar`、`foo→PROPERTY foo`、`qux→null` |
+| GotoDeclaration | `GotoDeclarationHandler` 走 `resolve()` | VALUE bar → PROPERTY bar ✅ |
+| FindUsages | `FindUsagesProvider` + `PsiTreeUtil` 扫描 | descriptiveName/type/引用计数正确 ✅ |
+| Annotator | 未解析 VALUE 报 error | 仅 `qux` 报错 ✅ |
+| Folding | `FoldingBuilderEx` 每 PROPERTY 一个 descriptor | 3 regions，占位符 `foo = ...` ✅ |
+| Rename | `RenamePsiElementProcessor`：`setName` 改 KEY + 引用 `handleElementRename` 同步 | `foo→alpha`，1 处 VALUE 同步且重解析到新声明 ✅ |
+
+运行：`./run_semantic_poc.sh` → `OK (7 tests)`，`real assertion failures = 0`。
+
+### 6.3 TOML 语言（复用官方具体 PSI 类 + 官方语义扩展点）
+
+TOML 是 bundled 插件，`IElementType` 通过反射从 `org.toml.lang.psi.TomlElementTypes`
+取得（名称与 Go 全语法穷举 parity 一一对应）。Go 侧新增 `cmd/emitbuild_toml` 复用
+已通过 parity 的 `toml.Lex`/`toml.Parse`；Java 侧注册的 `GoTomlDefinition` 仅把
+`createLexer`/`createParser` 换成 Go 事件驱动，**`createElement`/`createFile`/节点类型
+全部委托官方 `TomlParserDefinition`**，从而构建出的树直接使用官方具体 PSI 类
+（`TomlKeyValueImpl` 等）。
+
+| 验证项 | 结果 |
+|---|---|
+| Go 事件构建原生 TOML AST | `PsiTreeUtil traversed=27, realNode=27`，`KEY_VALUE=2, TABLE=1` |
+| 官方具体 PSI 类分派 | `PsiNamedElement` 实例 = 3（官方 `TomlKeyValue` 等） |
+| 官方 BraceMatcher | EP 注册 `org.toml.ide.TomlBraceMatcher`，`brace pairs=3` |
+| 官方 FoldingBuilder | `org.toml.ide.folding.TomlFoldingBuilder`，`folding regions=1` |
+| 结构视图节点 | `KEY_VALUE=2, TABLE=1` |
+
+运行：`./run_toml_semantic_poc.sh` → `OK (4 tests)`，`real assertion failures = 0`。
+
+### 6.4 结论
+
+语义生态在这条路线上**可以全面适配**，且有两种成熟模式：
+
+1. **语言已有完整插件**（TOML）：把 lexer/parser 换成 Go 事件驱动，`createElement`
+   委托官方定义 → **官方 PSI 类 + 官方语义生态直接复用**，适配成本最低。
+2. **语言无现成插件**（Simple）：复合节点用具体 PSI 类（`PsiNamedElement`）、叶子用
+   `PsiReferenceContributor`，按标准扩展点补齐语义 —— 全部基于原生 AST + PsiTreeUtil，
+   **零 RPC、零远程代理**。
+
+这印证了调研的目标场景：Go 作为唯一语言解析引擎，IntelliJ 平台拥有 AST 所有权并
+原生承载语义生态。真正未解决的是**增量解析**（Go 局部重解析 ↔ PsiBuilder 原树 diff）
+与 skipped-token 边界（§4.2 的 3 例），不影响语义生态已打通的结论。
+
+## 7. 环境备注
 
 - PoC 在真实 IDEA 2026.2 平台 classpath 上运行。
 - 沙箱缺少 `TeamCityReporter` / `TestClassCodeOwnerResolverImpl` 等测试框架 jar，
