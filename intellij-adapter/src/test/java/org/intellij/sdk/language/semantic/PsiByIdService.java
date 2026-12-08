@@ -8,6 +8,11 @@
 //
 // range/type/name 这类标量不属于「PSI 元素」，Go 本地 Snapshot 的 NodeRecord 已携带，
 // 这里提供 getXxxById 仅用于对拍验证（见 PsiByIdHandleTest）。
+//
+// 语言解耦：本门面不写任何语言语义。引用的构造方式通过 ReferenceProvider 注入，
+// 默认走 PsiElement.getReferences()（IDEA 标准机制）；Simple 语言在叶子 token 上
+// 的引用由 PsiReferenceContributor 贡献、某些平台路径不进 getReferences()，测试时
+// 显式注入 SemanticUtil::referencesFor 对齐。真实插件里由语言扩展点自然提供。
 package org.intellij.sdk.language.semantic;
 
 import com.intellij.lang.ASTNode;
@@ -19,12 +24,27 @@ import com.intellij.psi.util.PsiTreeUtil;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 
 public final class PsiByIdService {
-    private final PsiHandleRegistry reg;
+    /** 引用来源：默认纯 PSI（IDEA 标准）；语言侧可注入自定义贡献逻辑。 */
+    @FunctionalInterface
+    public interface ReferenceProvider {
+        PsiReference[] referencesFor(PsiElement e);
+    }
 
+    private final PsiHandleRegistry reg;
+    private final ReferenceProvider refProvider;
+
+    /** 默认构造器：走 IDEA 标准 PsiElement.getReferences()，零语言依赖。 */
     public PsiByIdService(PsiHandleRegistry reg) {
+        this(reg, PsiElement::getReferences);
+    }
+
+    /** 注入引用来源（Simple 测试传 SemanticUtil::referencesFor）。 */
+    public PsiByIdService(PsiHandleRegistry reg, ReferenceProvider refProvider) {
         this.reg = reg;
+        this.refProvider = refProvider;
     }
 
     public PsiHandleRegistry registry() { return reg; }
@@ -110,15 +130,9 @@ public final class PsiByIdService {
 
     // ── 语义方法：PSI 插件功能的核心，全部 id 化 ───────────────────────────────
 
-    /**
-     * 取元素的引用数组。Simple 语言的 VALUE 是叶子 token，PsiReferenceContributor
-     * 的引用在某些平台路径下不进 getReferences()，故回退到语义层的确定性构造
-     * （与 SemanticEcosystemTest 中通过的 7/7 引用测试完全一致）。
-     */
     private PsiReference[] refsOf(PsiElement e) {
-        PsiReference[] refs = e.getReferences();
-        if (refs != null && refs.length > 0) return refs;
-        return SemanticUtil.referencesFor(e);
+        PsiReference[] refs = refProvider.referencesFor(e);
+        return refs == null ? PsiReference.EMPTY_ARRAY : refs;
     }
 
     /** PsiReference.resolve() -> resolveById(id)：引用元素 id → 声明元素 id。 */

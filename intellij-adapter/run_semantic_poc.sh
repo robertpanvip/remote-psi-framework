@@ -35,6 +35,7 @@ echo "batch cases=$(grep -c '^BEGIN' /tmp/poc-batch-protocol.txt)"
 
 echo "===== 2. compile PoC ====="
 "$JDK/bin/javac" -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
+  "$HERE"/src/main/java/dev/remotepsi/psi/ByIdCommandServer.java \
   "$HERE"/src/test/java/org/intellij/sdk/language/*.java \
   "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java \
   "$HERE"/src/test/java/org/intellij/sdk/language/semantic/*.java \

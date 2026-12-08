@@ -1,8 +1,8 @@
 # 17. PSI 全句柄 byId 协议 —— Java 建树 + Go 只传 id（2026-12-08）
 
 > 分支：`research/pk-builder-native-ast`
-> 状态：**可跑 PoC 完成**。Java 原生 PSI 树 6/6 byId 测试通过；
-> Go 纯整数线协议 4/4 通过；原语义生态 7/7 无回归。
+> 状态：**可跑 PoC 完成，executor 已接真实 PSI 树**。Java 原生 PSI 树 6/6 byId 测试通过；
+> 真实 executor 端到端 5/5；Go 纯整数线协议 4/4；跨进程假表 3/3；原语义生态 7/7 无回归。
 
 ## 1. 用户锁定的四条（本方案的不可变约束）
 
@@ -66,6 +66,25 @@ Go 拿着 id 等价于拿着 PSI 元素的引用。因此功能与原生 PSI 完
 > （Go→Java 请求 / Java→Go 响应，纯整数帧），Go 客户端 `ByIdClient`、Java 服务端
 > `ByIdCommandServer` 均已实现。**真实跨进程验证 3/3 通过**（`run_byid_cross.sh`）：
 > Go 发 `getParentById(4)`/`resolveById(4)`/`getChildrenById(0)`，Java 回应 `[6]`/`[6]`/`[1,6,11]`。
+> 注意这次跨进程用的是**探针假表**（硬编码 `resolve(4)=6`）；真实树 executor 见 §8。
+
+## 5b. executor 从假表换成真实 PSI 树（2026-12-08 续）
+
+跨进程探针 `ByIdServerProbe` 里 `resolve(4)=6` 是硬编码假表，证明的是**传输链路**；
+本轮把 `ByIdCommandServer.ByIdExecutor` 换成接真实树的 executor：
+
+- **`RealPsiByIdExecutor`（test/semantic）**：持 `PsiFile` + `PsiHandleRegistry` + `PsiByIdService`，
+  实现 `ByIdExecutor` 全部 9 个方法。构造时对真实 PSI 树做 AST 前序遍历绑定 id（根=0）；
+  **每个方法在 IDEA 读锁内执行**——真实 PSI 访问必须在读线程，假表无此约束。
+- **门面零语言代码**：`PsiByIdService` 的引用来源改为注入 `ReferenceProvider`
+  （默认 `PsiElement::getReferences`，Simple 测试注入 `SemanticUtil::referencesFor`）。
+  main/test 不再硬编码任何语言语义。
+- **同一分派逻辑**：`ByIdCommandServer.dispatch(byte[])` 把「解码纯整数帧 → 调 executor → 编码 id[]」
+  从 `handleOne` 抽出，`pollOnce/start` 的环路径与进程内真实树测试共用同一段 op 分派。
+  因此真实树测试里的命令帧与 Go 跨进程命令帧走完全相同的处理链。
+- **端到端实测 5/5**（`PK_POC_TESTS=RealPsiByIdExecutorTest`）：真实树绑定 15 句柄、
+  `VALUE#4 → PROPERTY#6`（断言 decl 是真实 `SimplePropertyElement` 且 `getName()=="bar"`，
+  假表给不出）、导航 children=5、引用回解、读锁已观察。
 
 ## 6. 实测（2026-12-08）
 
@@ -84,7 +103,16 @@ Go 纯整数线协议（go test ./semantic）：
   TestByIdRequestRoundTrip / TestByIdResponseRoundTrip /
   TestByIdWireIsPureIntegers / TestGoFacingByIdOnly  全部 PASS
 
-回归：SemanticEcosystemTest OK (7 tests), failures = 0
+真实 executor 端到端（PK_POC_TESTS=RealPsiByIdExecutorTest）：
+  [REAL-EXEC] OK id-binding: 15 handles on real PSI tree
+  [REAL-EXEC] OK navigation: children=5
+  [REAL-EXEC] OK resolve: VALUE#4 -> PROPERTY#6   (decl 是真实 SimplePropertyElement)
+  [REAL-EXEC] OK references: decl#6 refs=1
+  [REAL-EXEC] OK read-lock observed on byId dispatch
+  OK (5 tests), real assertion failures = 0
+
+跨进程假表（run_byid_cross.sh）：Go↔Java 同一 arena，3/3，全程 uint64 id
+回归：SemanticEcosystemTest OK (7 tests), PsiByIdHandleTest OK (6 tests), failures = 0
 ```
 
 ## 7. 与 `docs/16` 进程内 LSP 方案的关系
@@ -93,26 +121,32 @@ Go 纯整数线协议（go test ./semantic）：
 本 `docs/17` 是用户重新锁定后的路线：**Java 建原生 PSI 树 + PSI 方法 byId 化 + Go 只传 id**。
 两条路线都满足"功能与 PSI 一致"，但树的所有权与 id 语义不同；当前分支以**本方案为准**。
 
-## 8. 已完成（2026-12-08 续：反向环桥接）
+## 8. 已完成（2026-12-08 续：反向环桥接 + 真实树 executor）
 
 1. ✅ 反向 SPSC 环：`CreateArenaWithById` 在 GlobalHeader reserved 区（112+）加
    `byIdReq/Resp` 偏移，Go 写请求 / Java 写响应，纯整数帧，旧 reader 零回归。
 2. ✅ Go 客户端 `semantic.ByIdClient`（`Call/CallParent/CallResolve/CallChildren`），
    复用 `byid_protocol.go` 的纯整数编解码。
 3. ✅ Java 服务端 `dev.remotepsi.psi.ByIdCommandServer`，`ByIdExecutor` 接口注入
-   （getXxxById 全 id 签名），`pollOnce()` / `start()` 两种驱动。
+   （getXxxById 全 id 签名），`pollOnce()` / `start()` 两种驱动；`dispatch(byte[])` 抽出
+   同一分派逻辑供进程内真实树测试复用。
 4. ✅ 真跨进程验证 `intellij-adapter/run_byid_cross.sh`：Java server + Go client 连同一 arena，
-   3/3 通过，全程只有 uint64 id 过环。
-5. ✅ 全量 Go 测试无回归（`go test ./...`）。
+   3/3 通过，全程只有 uint64 id 过环（当轮用探针假表）。
+5. ✅ **executor 换成真实 PSI 树**：`RealPsiByIdExecutor` 持真实 `PsiFile`，IDEA 读锁内执行，
+   端到端 5/5（真树绑定/resolve/navigation/references/读锁）。
+6. ✅ **门面零语言代码**：`PsiByIdService` 引用来源改为注入 `ReferenceProvider`。
+7. ✅ 全量 Go 测试无回归（`go test ./...`）；原 byId 6/6、语义生态 7/7 无回归。
 
 ## 9. 剩余工程项
 
-1. `ByIdCommandServer` 的 executor 从探针假表换成真实 `PsiByIdService`
-   （需在 IDEA 读锁内调用，并把该类从 test 提升到 main）。
-2. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前跨进程探针用约定 id，
-   真实场景需与 emitter 输出 / PsiHandleRegistry 前序 id 对齐）。
-3. 语义归属：按用户诉求"语言服务全在 Go/Rust"，Go 侧的 resolve/rename/completion
+1. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前真实树用 AST 前序 id、跨进程假表用约定 id，
+   需与 emitter 输出对齐；`PsiHandleRegistry` 前序 id 已稳定，缺的是 emitter 侧显式写出该 id）。
+2. 语义归属：按用户诉求"语言服务全在 Go/Rust"，Go 侧的 resolve/rename/completion
    应读树自算（用 `getTextById`/`getChildrenById`/`getNameById`），Java 侧零语义代码；
    `resolveById`/`getReferencesById` 这类 Java 语义命令仅作为可选 fallback。
-4. 批量命令（一次请求带多个 op）摊薄跨进程次数。
-5. 覆盖完整 PSI 方法集（rename/folding/hover/completion 的 byId 版）。
+3. 把 `RealPsiByIdExecutor` 从 test 提升到 main（作为插件运行时服务，需接 IDEA 应用生命周期
+   与文件管理器；当前在 test 目录已证明可行性）。
+4. 跨进程脚本换成真实树 executor：当前 `run_byid_cross.sh` 用假表验证传输层，真实树验证在
+   IDEA 进程内经 `dispatch` 完成；两者合并需在 IDEA 进程内启动 `ByIdCommandServer.start()`。
+5. 批量命令（一次请求带多个 op）摊薄跨进程次数。
+6. 覆盖完整 PSI 方法集（rename/folding/hover/completion 的 byId 版）。

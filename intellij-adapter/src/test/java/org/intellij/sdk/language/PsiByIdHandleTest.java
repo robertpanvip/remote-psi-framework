@@ -52,7 +52,7 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
         reg = new PsiHandleRegistry();
         long root = reg.indexTree(file);
         assertEquals("root id = 0", 0L, root);
-        svc = new PsiByIdService(reg);
+        svc = new PsiByIdService(reg, SemanticUtil::referencesFor);
         System.out.println("[BYID] indexed elements=" + reg.size());
     }
 

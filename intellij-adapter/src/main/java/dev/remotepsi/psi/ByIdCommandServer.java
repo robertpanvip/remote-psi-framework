@@ -104,19 +104,22 @@ public final class ByIdCommandServer implements AutoCloseable {
         return new Ring(bb, cap);
     }
 
-    /** 处理一条请求：解码纯整数帧 → 调 ByIdExecutor → 编码 id[] 写回。 */
+    /** 处理一条环上请求：解码纯整数帧 → {@link #dispatch(byte[])} → 写回响应环。 */
     private void handleOne(long requestId, byte[] payload) {
-        if (payload.length < 8) {
-            response.tryWrite(requestId, encode(1, new long[0]));
-            return;
-        }
+        response.tryWrite(requestId, dispatch(payload));
+    }
+
+    /**
+     * 纯整数帧分发：请求 payload → 响应 payload。环路径 handleOne 与进程内测试
+     * 共用这一段逻辑，保证「真实 executor 测试」与「Go 跨进程命令」走完全相同的 op 分派。
+     * 请求帧：[u32 op][u32 argc][u64 args...]；响应帧：[u32 status][u32 count][u64 ids...]。
+     */
+    public byte[] dispatch(byte[] payload) {
+        if (payload.length < 8) return encode(1, new long[0]);
         ByteBuffer f = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
         int op = f.getInt(0);
         int argc = f.getInt(4);
-        if (argc < 0 || payload.length < 8 + 8 * argc) {
-            response.tryWrite(requestId, encode(1, new long[0]));
-            return;
-        }
+        if (argc < 0 || payload.length < 8 + 8 * argc) return encode(1, new long[0]);
         long[] args = new long[argc];
         for (int i = 0; i < argc; i++) args[i] = f.getLong(8 + i * 8);
 
@@ -136,13 +139,41 @@ public final class ByIdCommandServer implements AutoCloseable {
                     out = one(executor.resolveById(args[0]) == args[1] ? 1L : 0L);
                     break;
                 default:
-                    response.tryWrite(requestId, encode(1, new long[0]));
-                    return;
+                    return encode(1, new long[0]);
             }
-            response.tryWrite(requestId, encode(0, out == null ? new long[0] : out));
+            return encode(0, out == null ? new long[0] : out);
         } catch (Throwable t) {
-            response.tryWrite(requestId, encode(1, new long[0]));
+            return encode(1, new long[0]);
         }
+    }
+
+    /** 仅进程内测试用：不打开 arena，直接构造一个只含 executor 的分发器。 */
+    public static ByIdCommandServer forDispatch(ByIdExecutor executor) {
+        return new ByIdCommandServer(null, null, null, executor);
+    }
+
+    /** 响应帧的 status：0=成功。 */
+    public static int responseStatus(byte[] resp) {
+        return ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+    }
+
+    /** 解码响应帧：[u32 status][u32 count][u64 ids...]，供测试对拍。 */
+    public static long[] decodeStatus(byte[] resp) {
+        ByteBuffer b = ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN);
+        int status = b.getInt(0);
+        int count = b.getInt(4);
+        long[] ids = new long[count];
+        for (int i = 0; i < count; i++) ids[i] = b.getLong(8 + i * 8);
+        return ids;
+    }
+
+    /** 编码请求帧：[u32 op][u32 argc][u64 args...]，供测试构造。 */
+    public static byte[] encodeRequest(int op, long... args) {
+        ByteBuffer b = ByteBuffer.allocate(8 + 8 * args.length).order(ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0, op);
+        b.putInt(4, args.length);
+        for (int i = 0; i < args.length; i++) b.putLong(8 + i * 8, args[i]);
+        return b.array();
     }
 
     private static long[] one(long id) { return new long[]{id}; }
