@@ -1,0 +1,303 @@
+// byId 命令服务端（Kotlin / IDEA 侧）：读反向 SPSC 环的纯整数请求，
+// 查 PsiByIdService 执行 getXxxById，把结果 id[] 写回响应环。
+//
+// 架构（docs/17）：Kotlin 用 PsiBuilder 建原生 PSI 树（树的所有者与操作者），
+// Go 通过 getXxxById 操作同一棵树。本类是这座桥的 Kotlin 端：
+//
+//   Go --[byIdReq 环: op+uint64]--> ByIdCommandServer --PsiByIdService--> Kotlin 原生 PSI 树
+//   Go <--[byIdResp 环: status+uint64[]]-- ByIdCommandServer <--------------|
+//
+// 全程只有 uint64 id 过环；文本/坐标由 Go 本地 Snapshot 读取。
+// PSI 执行通过 ByIdExecutor 接口注入，便于在 IDEA 读锁内安全调用、也便于单测注入假实现。
+//
+// 2026-12-09：由 Java 全量改写为 Kotlin（用户要求「不写 Java，全改 Kotlin，
+// 发命令给 Kotlin 让他操作」）。resolveById/getReferencesById 仍留在 Kotlin 侧，
+// 因为树由 Kotlin 维护、PsiReference.resolve 是原生能力——这是正确的归属。
+package dev.remotepsi.psi
+
+import java.io.IOException
+import java.lang.invoke.MethodHandles
+import java.lang.invoke.VarHandle
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.util.Arrays
+import java.util.concurrent.atomic.AtomicBoolean
+
+class ByIdCommandServer private constructor(
+    private val channel: FileChannel?,
+    private val request: Ring?,   // Go 写 / Kotlin 读
+    private val response: Ring?,  // Kotlin 写 / Go 读
+    private val executor: ByIdExecutor
+) : AutoCloseable {
+
+    /** 操作码，与 Go semantic.ByIdOp 一一对应。 */
+    object Op {
+        const val GET_PARENT_BY_ID = 1
+        const val GET_CHILDREN_BY_ID = 2
+        const val GET_FIRST_CHILD_BY_ID = 3
+        const val GET_LAST_CHILD_BY_ID = 4
+        const val GET_NEXT_SIBLING_BY_ID = 5
+        const val GET_PREV_SIBLING_BY_ID = 6
+        const val GET_CONTAINING_FILE_BY_ID = 7
+        const val FIND_CHILDREN_OF_TYPE_BY_ID = 8
+        const val RESOLVE_BY_ID = 9
+        const val GET_REFERENCES_BY_ID = 10
+        const val IS_REFERENCE_TO_BY_ID = 11
+    }
+
+    /** PSI 执行器：入参/返回全是 long id；由调用方在 IDEA 读锁内实现。 */
+    interface ByIdExecutor {
+        fun getParentById(id: Long): Long
+        fun getChildrenById(id: Long): LongArray
+        fun getFirstChildById(id: Long): Long
+        fun getLastChildById(id: Long): Long
+        fun getNextSiblingById(id: Long): Long
+        fun getPrevSiblingById(id: Long): Long
+        fun getContainingFileById(id: Long): Long
+        fun resolveById(id: Long): Long
+        fun getReferencesById(id: Long): LongArray
+    }
+
+    companion object {
+        const val NULL_ID: Long = -1L // 0xFFFF_FFFF_FFFF_FFFF
+
+        // GlobalHeader 反向环偏移（与 Go arena.go 对齐）
+        private const val OFF_BYID_REQ_OFFSET = 112
+        private const val OFF_BYID_REQ_CAPACITY = 120
+        private const val OFF_BYID_RESP_OFFSET = 128
+        private const val OFF_BYID_RESP_CAPACITY = 136
+        private const val FRAME_HEADER = 16
+        private const val MAGIC = 0x3153_5249_5350_5249L
+
+        private val LONG_VIEW: VarHandle = MethodHandles.byteBufferViewVarHandle(
+            LongArray::class.java, ByteOrder.LITTLE_ENDIAN
+        )
+
+        /** 打开 arena 的反向 byId 环。未启用（偏移为 0）时抛 IOException。 */
+        @JvmStatic
+        @Throws(IOException::class)
+        fun open(arenaPath: Path, executor: ByIdExecutor): ByIdCommandServer {
+            val ch = FileChannel.open(arenaPath, StandardOpenOption.READ, StandardOpenOption.WRITE)
+            try {
+                val g = ch.map(FileChannel.MapMode.READ_ONLY, 0, 256).order(ByteOrder.LITTLE_ENDIAN)
+                if ((LONG_VIEW.get(g, 0) as Long) != MAGIC) throw IOException("bad arena magic")
+                val reqOff = LONG_VIEW.get(g, OFF_BYID_REQ_OFFSET) as Long
+                val reqCap = LONG_VIEW.get(g, OFF_BYID_REQ_CAPACITY) as Long
+                val respOff = LONG_VIEW.get(g, OFF_BYID_RESP_OFFSET) as Long
+                val respCap = LONG_VIEW.get(g, OFF_BYID_RESP_CAPACITY) as Long
+                if (reqOff <= 0 || respOff <= 0 || reqCap < FRAME_HEADER + 8 || respCap != reqCap) {
+                    throw IOException(
+                        "byId rings not enabled in arena $arenaPath (reqOff=$reqOff respOff=$respOff)"
+                    )
+                }
+                return ByIdCommandServer(ch, mapRing(ch, reqOff, reqCap), mapRing(ch, respOff, respCap), executor)
+            } catch (t: Throwable) {
+                ch.close()
+                throw t
+            }
+        }
+
+        @Throws(IOException::class)
+        private fun mapRing(ch: FileChannel, off: Long, cap: Long): Ring {
+            val bb = ch.map(FileChannel.MapMode.READ_WRITE, off, FRAME_HEADER + cap)
+                .order(ByteOrder.LITTLE_ENDIAN)
+            return Ring(bb, cap)
+        }
+
+        /** 仅进程内测试用：不打开 arena，直接构造一个只含 executor 的分发器。 */
+        @JvmStatic
+        fun forDispatch(executor: ByIdExecutor): ByIdCommandServer =
+            ByIdCommandServer(null, null, null, executor)
+
+        /** 响应帧的 status：0=成功。 */
+        @JvmStatic
+        fun responseStatus(resp: ByteArray): Int =
+            ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN).getInt(0)
+
+        /** 解码响应帧：[u32 status][u32 count][u64 ids...]，供测试对拍。 */
+        @JvmStatic
+        fun decodeStatus(resp: ByteArray): LongArray {
+            val b = ByteBuffer.wrap(resp).order(ByteOrder.LITTLE_ENDIAN)
+            val count = b.getInt(4)
+            val ids = LongArray(count)
+            for (i in 0 until count) ids[i] = b.getLong(8 + i * 8)
+            return ids
+        }
+
+        /** 编码请求帧：[u32 op][u32 argc][u64 args...]，供测试构造。 */
+        @JvmStatic
+        fun encodeRequest(op: Int, vararg args: Long): ByteArray {
+            val b = ByteBuffer.allocate(8 + 8 * args.size).order(ByteOrder.LITTLE_ENDIAN)
+            b.putInt(0, op)
+            b.putInt(4, args.size)
+            for (i in args.indices) b.putLong(8 + i * 8, args[i])
+            return b.array()
+        }
+
+        private fun one(id: Long): LongArray = longArrayOf(id)
+
+        /** 响应帧：[u32 status][u32 count][u64 id]... */
+        private fun encode(status: Int, ids: LongArray): ByteArray {
+            val b = ByteBuffer.allocate(8 + 8 * ids.size).order(ByteOrder.LITTLE_ENDIAN)
+            b.putInt(0, status)
+            b.putInt(4, ids.size)
+            for (i in ids.indices) b.putLong(8 + i * 8, ids[i])
+            return b.array()
+        }
+    }
+
+    private val running = AtomicBoolean(false)
+    private var worker: Thread? = null
+
+    /** 处理一条环上请求：解码纯整数帧 → dispatch → 写回响应环。 */
+    private fun handleOne(requestId: Long, payload: ByteArray) {
+        response!!.tryWrite(requestId, dispatch(payload))
+    }
+
+    /**
+     * 纯整数帧分发：请求 payload → 响应 payload。环路径 handleOne 与进程内测试
+     * 共用这一段逻辑，保证「真实 executor 测试」与「Go 跨进程命令」走完全相同的 op 分派。
+     * 请求帧：[u32 op][u32 argc][u64 args...]；响应帧：[u32 status][u32 count][u64 ids...]。
+     */
+    fun dispatch(payload: ByteArray): ByteArray {
+        if (payload.size < 8) return encode(1, LongArray(0))
+        val f = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val op = f.getInt(0)
+        val argc = f.getInt(4)
+        if (argc < 0 || payload.size < 8 + 8 * argc) return encode(1, LongArray(0))
+        val args = LongArray(argc)
+        for (i in 0 until argc) args[i] = f.getLong(8 + i * 8)
+
+        val out: LongArray =
+            try {
+                when (op) {
+                    Op.GET_PARENT_BY_ID -> one(executor.getParentById(args[0]))
+                    Op.GET_CHILDREN_BY_ID -> executor.getChildrenById(args[0])
+                    Op.GET_FIRST_CHILD_BY_ID -> one(executor.getFirstChildById(args[0]))
+                    Op.GET_LAST_CHILD_BY_ID -> one(executor.getLastChildById(args[0]))
+                    Op.GET_NEXT_SIBLING_BY_ID -> one(executor.getNextSiblingById(args[0]))
+                    Op.GET_PREV_SIBLING_BY_ID -> one(executor.getPrevSiblingById(args[0]))
+                    Op.GET_CONTAINING_FILE_BY_ID -> one(executor.getContainingFileById(args[0]))
+                    Op.RESOLVE_BY_ID -> one(executor.resolveById(args[0]))
+                    Op.GET_REFERENCES_BY_ID -> executor.getReferencesById(args[0])
+                    Op.IS_REFERENCE_TO_BY_ID -> one(if (executor.resolveById(args[0]) == args[1]) 1L else 0L)
+                    else -> return encode(1, LongArray(0))
+                }
+            } catch (t: Throwable) {
+                return encode(1, LongArray(0))
+            }
+        return encode(0, out)
+    }
+
+    /** 启动后台轮询线程。 */
+    fun start() {
+        if (!running.compareAndSet(false, true)) return
+        val req = request ?: return
+        val resp = response ?: return
+        worker = Thread({
+            val scratch = Scratch()
+            while (running.get()) {
+                val requestId = req.tryReadInto(scratch)
+                if (requestId != 0L) {
+                    handleOne(requestId, scratch.consume())
+                    continue
+                }
+                Thread.yield()
+            }
+        }, "byid-command-server").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 单步处理（测试/手动驱动用，不启线程）。返回是否读到一帧。 */
+    fun pollOnce(): Boolean {
+        val scratch = Scratch()
+        val requestId = request!!.tryReadInto(scratch)
+        if (requestId == 0L) return false
+        handleOne(requestId, scratch.consume())
+        return true
+    }
+
+    override fun close() {
+        running.set(false)
+        worker?.let {
+            try {
+                it.join(1000)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        channel?.close()
+    }
+
+    private class Scratch {
+        var buf: ByteArray = ByteArray(128)
+        fun consume(): ByteArray {
+            val out = buf
+            buf = ByteArray(128)
+            return out
+        }
+    }
+
+    // ---- SPSC Ring 视图（与 Go commandring.go 布局一致）----
+    private class Ring(val bb: ByteBuffer, val cap: Long) {
+        fun head(): Long = LONG_VIEW.getAcquire(bb, 0) as Long
+        fun setHead(v: Long) { LONG_VIEW.setRelease(bb, 0, v) }
+        fun tail(): Long = LONG_VIEW.getAcquire(bb, 8) as Long
+        fun setTail(v: Long) { LONG_VIEW.setRelease(bb, 8, v) }
+
+        fun tryWrite(requestId: Long, payload: ByteArray): Boolean {
+            val total = FRAME_HEADER + payload.size
+            if (total > cap) return false
+            val h = head()
+            val t = tail()
+            if (total > cap - (h - t)) return false
+            val frame = ByteArray(total)
+            val f = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN)
+            f.putInt(0, payload.size)
+            f.putInt(4, 0)
+            f.putLong(8, requestId)
+            System.arraycopy(payload, 0, frame, FRAME_HEADER, payload.size)
+            writeBytes(h, frame)
+            setHead(h + total)
+            return true
+        }
+
+        fun tryReadInto(s: Scratch): Long {
+            val t = tail()
+            val h = head()
+            val avail = h - t
+            if (avail < FRAME_HEADER) return 0L
+            val header = readBytes(t, FRAME_HEADER)
+            val f = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val plen = f.getInt(0)
+            val total = FRAME_HEADER + plen.toLong()
+            if (total > cap || avail < total) return 0L
+            val frame = readBytes(t, total.toInt())
+            val requestId = ByteBuffer.wrap(frame, 8, 8).order(ByteOrder.LITTLE_ENDIAN).getLong()
+            s.buf = Arrays.copyOfRange(frame, FRAME_HEADER, frame.size)
+            setTail(t + total)
+            return requestId
+        }
+
+        private fun writeBytes(pos: Long, b: ByteArray) {
+            val start = (pos and (cap - 1)).toInt()
+            val first = Math.min(b.size, cap.toInt() - start)
+            for (i in 0 until first) bb.put(FRAME_HEADER + start + i, b[i])
+            for (i in first until b.size) bb.put(FRAME_HEADER + i - first, b[i])
+        }
+
+        private fun readBytes(pos: Long, len: Int): ByteArray {
+            val start = (pos and (cap - 1)).toInt()
+            val first = Math.min(len, cap.toInt() - start)
+            val out = ByteArray(len)
+            for (i in 0 until first) out[i] = bb.get(FRAME_HEADER + start + i)
+            for (i in first until len) out[i] = bb.get(FRAME_HEADER + i - first)
+            return out
+        }
+    }
+}

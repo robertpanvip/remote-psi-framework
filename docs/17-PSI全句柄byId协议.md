@@ -1,13 +1,16 @@
-# 17. PSI 全句柄 byId 协议 —— Java 建树 + Go 只传 id（2026-12-08）
+# 17. PSI 全句柄 byId 协议 —— Kotlin 建树 + Go 只传 id（2026-12-08 / 12-09 Kotlin 化）
 
 > 分支：`research/pk-builder-native-ast`
-> 状态：**可跑 PoC 完成，executor 已接真实 PSI 树**。Java 原生 PSI 树 6/6 byId 测试通过；
-> 真实 executor 端到端 5/5；Go 纯整数线协议 4/4；跨进程假表 3/3；原语义生态 7/7 无回归。
+> 状态：**可跑 PoC 完成，executor 已接真实 PSI 树，byId 链服务端已全面 Kotlin 化**。
+> Kotlin 原生 PSI 树 6/6 byId 测试通过；真实 executor 端到端 5/5；Go 纯整数线协议 4/4；
+> Go→Kotlin 跨进程 3/3；原语义生态 7/7 无回归。
+> **2026-12-09 用户锁定**：不写 Java，全改 Kotlin；树由 Kotlin 维护，`resolveById`/
+> `getReferencesById` 走 Kotlin 的 `PsiReference` 是**正确归属**（撤回此前"语义搬到 Go"的建议）。
 
 ## 1. 用户锁定的四条（本方案的不可变约束）
 
-1. **Java 建树**：Go 输出词法/语法事件，Java 用 `PsiBuilder` 消费事件建**原生 PSI AST**
-   （`docs/15` 已跑通 Simple 7/7、TOML 4/4）。树的所有权在 IntelliJ。
+1. **Kotlin 建树**：Go 输出词法/语法事件，Kotlin 用 `PsiBuilder` 消费事件建**原生 PSI AST**
+   （`docs/15` 已跑通 Simple 7/7、TOML 4/4）。树的所有权在 IntelliJ/Kotlin 侧。
 2. **PSI 方法全部 byId**：把 PSI 的导航/语义方法全部改造成 `id → id` 签名。
 3. **Go 只传 id**：跨语言边界的参数只有 uint64 id。
 4. **Go 只得到 id**：返回值里的 PSI 元素也全是 id。文本/坐标由 Go 本地 Snapshot 读取，
@@ -25,7 +28,7 @@ Go 拿着 id 等价于拿着 PSI 元素的引用。因此功能与原生 PSI 完
 
 ## 3. id 分配与注册表
 
-- `PsiHandleRegistry`（`intellij-adapter/.../semantic/PsiHandleRegistry.java`）：
+- `PsiHandleRegistry`（`intellij-adapter/.../semantic/PsiHandleRegistry.kt`）：
   AST 前序遍历给每个节点分配 id（根=0），维护 `id ↔ ASTNode` 双向映射。
 - **关键坑（已修）**：不能用 `PsiElement.getChildren()` 遍历——它跳过叶子 token
   （KEY/SEPARATOR/VALUE），导致引用节点注册不到。必须走 `ASTNode.getFirstChildNode()`。
@@ -118,8 +121,9 @@ Go 纯整数线协议（go test ./semantic）：
 ## 7. 与 `docs/16` 进程内 LSP 方案的关系
 
 `docs/16` 是另一条路线（语义全在 Go、进程内直调 tsgo、Java 零语言代码）。
-本 `docs/17` 是用户重新锁定后的路线：**Java 建原生 PSI 树 + PSI 方法 byId 化 + Go 只传 id**。
+本 `docs/17` 是用户重新锁定后的路线：**Kotlin 建原生 PSI 树 + PSI 方法 byId 化 + Go 只传 id**。
 两条路线都满足"功能与 PSI 一致"，但树的所有权与 id 语义不同；当前分支以**本方案为准**。
+2026-12-09 起本方案的树操作侧由 Java 改写为 Kotlin（见 §8b），但架构约束不变。
 
 ## 8. 已完成（2026-12-08 续：反向环桥接 + 真实树 executor）
 
@@ -137,13 +141,55 @@ Go 纯整数线协议（go test ./semantic）：
 6. ✅ **门面零语言代码**：`PsiByIdService` 引用来源改为注入 `ReferenceProvider`。
 7. ✅ 全量 Go 测试无回归（`go test ./...`）；原 byId 6/6、语义生态 7/7 无回归。
 
+## 8b. byId 链服务端全面 Kotlin 化（2026-12-09）
+
+用户锁定："不写 Java，全改成 Kotlin；我们等于是发命令给 Kotlin 让他操作"。据此把
+byId 命令链的服务端实现从 Java 全量改写为 Kotlin。历史 `Remote*` 系列（另一套旧架构，
+不在 byId 链上）本轮不动。
+
+### 改写清单（Java → Kotlin，包名与 API 签名保持不变）
+
+| 原 Java | Kotlin | 位置 |
+|---|---|---|
+| `ByIdCommandServer.java` | `ByIdCommandServer.kt` | `src/main/kotlin/dev/remotepsi/psi/` |
+| `PsiHandleRegistry.java` | `PsiHandleRegistry.kt` | `src/main/kotlin/org/intellij/sdk/language/semantic/` |
+| `PsiByIdService.java` | `PsiByIdService.kt` | 同上 |
+| `RealPsiByIdExecutor.java` | `RealPsiByIdExecutor.kt` | 同上 |
+
+### 关键决策：语义归属 Kotlin（撤回"搬到 Go"）
+
+`resolveById` / `getReferencesById` **留在 Kotlin 侧**——树由 Kotlin 维护，
+`PsiReference.resolve()` 是 IDEA 原生能力，Go 只发 id 命令、收 id 结果。这正是
+"发命令给 Kotlin 让他操作树"的正确分工。此前 docs/16 的"语义全在 Go"是互斥的另一条
+路线，本方案以 Kotlin 持有树 + Kotlin 执行语义为准。
+
+### Java↔Kotlin 互操作（Java 测试/探针零改动）
+
+- Kotlin `fun interface ReferenceProvider` → Java 方法引用 `SemanticUtil::referencesFor` 可用。
+- Kotlin 显式函数 `registry()` / `boundRootId()` / `isReadLockObserved()`（而非 `val` 属性），
+  保证 Java 侧看到的方法名与原 Java API 一致（属性会生成 `getXxx()`，破坏对拍）。
+- `@JvmOverloads` 双构造器 + `@JvmStatic open/dispatch/encodeRequest` → Java 静态调用对齐。
+- `operator fun get(id)` → Java 侧 `reg.get(id)`；`const val NULL_ID` → Java 静态字段。
+- 编译链：`run_semantic_poc.sh` / `run_byid_cross.sh` 先 `kotlinc -jvm-target 21` 编 Kotlin，
+  再 `javac` 编 Java 测试（classpath 含 Kotlin class + kotlin-stdlib），运行时亦挂 stdlib。
+
+### 实测（Kotlin 版）
+
+```
+Kotlin 真实 executor 端到端（RealPsiByIdExecutorTest）：OK (5 tests), failures=0
+  VALUE#4 -> PROPERTY#6 / children=5 / 15 句柄 / 引用回解 / 读锁已观察
+Go→Kotlin 跨进程（run_byid_cross.sh）：3/3
+  getParentById(4)->[6]  resolveById(4)->[6]  getChildrenById(0)->[1 6 11]
+回归：PsiByIdHandleTest 6/6、SemanticEcosystemTest 7/7、go test ./... 全绿
+```
+
 ## 9. 剩余工程项
 
 1. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前真实树用 AST 前序 id、跨进程假表用约定 id，
    需与 emitter 输出对齐；`PsiHandleRegistry` 前序 id 已稳定，缺的是 emitter 侧显式写出该 id）。
-2. 语义归属：按用户诉求"语言服务全在 Go/Rust"，Go 侧的 resolve/rename/completion
-   应读树自算（用 `getTextById`/`getChildrenById`/`getNameById`），Java 侧零语义代码；
-   `resolveById`/`getReferencesById` 这类 Java 语义命令仅作为可选 fallback。
+2. ~~语义搬到 Go~~ **已确认撤回（2026-12-09）**：用户明确树由 Kotlin 维护、
+   `resolveById`/`getReferencesById` 走 Kotlin 的 `PsiReference` 是正确归属，
+   Go 只发 id 命令/收 id 结果。语义留在 Kotlin 侧，不再往 Go 搬。
 3. 把 `RealPsiByIdExecutor` 从 test 提升到 main（作为插件运行时服务，需接 IDEA 应用生命周期
    与文件管理器；当前在 test 目录已证明可行性）。
 4. 跨进程脚本换成真实树 executor：当前 `run_byid_cross.sh` 用假表验证传输层，真实树验证在

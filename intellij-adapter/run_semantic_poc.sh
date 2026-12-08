@@ -33,9 +33,19 @@ head -n "$BATCH_N" "$BATCH_SRC" > /tmp/poc-batch.txt
 (cd "$ROOT/runtime-go" && go run ./cmd/emitbuild --batch /tmp/poc-batch.txt) > /tmp/poc-batch-protocol.txt || exit 1
 echo "batch cases=$(grep -c '^BEGIN' /tmp/poc-batch-protocol.txt)"
 
-echo "===== 2. compile PoC ====="
-"$JDK/bin/javac" -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
-  "$HERE"/src/main/java/dev/remotepsi/psi/ByIdCommandServer.java \
+echo "===== 2a. compile Kotlin (byId 链服务端已全面 Kotlin 化) ====="
+KC="$ART/idea-2026.2-full/plugins/Kotlin/kotlinc/bin/kotlinc"
+KOTLIN_STDLIB=$(ls "$ART/idea-2026.2-full/plugins/Kotlin/kotlinc/lib"/kotlin-stdlib.jar 2>/dev/null | head -1)
+mkdir -p "$OUT/ctest"
+JAVA_HOME="$JDK" "$KC" -jvm-target 21 -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
+  "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByIdCommandServer.kt \
+  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiHandleRegistry.kt \
+  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiByIdService.kt \
+  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/RealPsiByIdExecutor.kt 2>&1 | head -40
+[ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+
+echo "===== 2b. compile Java tests against Kotlin classes ====="
+"$JDK/bin/javac" -cp "$CP:$OUT/cmain:$OUT/ctest:$KOTLIN_STDLIB" -d "$OUT/ctest" \
   "$HERE"/src/test/java/org/intellij/sdk/language/*.java \
   "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java \
   "$HERE"/src/test/java/org/intellij/sdk/language/semantic/*.java \
@@ -72,7 +82,7 @@ JAVA_OPTS+=(
   -Drpsi.native.build.protocol="$PROTO"
 )
 ARGFILE="$OUT/pk-poc-args.txt"
-printf -- '-cp "%s"\n' "$CP:$OUT/cmain:$OUT/ctest" > "$ARGFILE"
+printf -- '-cp "%s"\n' "$CP:$OUT/cmain:$OUT/ctest:$KOTLIN_STDLIB" > "$ARGFILE"
 "$JDK/bin/java" "@$ARGFILE" "${JAVA_OPTS[@]}" \
   org.junit.runner.JUnitCore $TEST_CLASSES > "$ART/pk-poc-junit.log" 2>&1
   grep -E '\[SEM\]|PK-POC|AssertionFailed|FAILURES|Tests run|OK \(|Time:|^[0-9]+\)|SEVERE' "$ART/pk-poc-junit.log" | head -80
