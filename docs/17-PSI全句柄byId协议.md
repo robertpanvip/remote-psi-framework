@@ -389,7 +389,7 @@ children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路
 **① 对象树接入符号表**：
 - `LocalTreeView.BindSymbols(Table)` 绑定这份 Snapshot 的 Go 权威符号表（来自 `tree.Parse` → `Build`，nodeId 与 Snapshot 同源，已核对生产链路一致）。
 - `LocalNode` 新增 `ReferenceID()`（引用→定义）、`ReferenceIDs()`（定义→引用列表）、`IsReferenceTo()`；view 新增全局 `getReferenceById/getReferencesById`。底层是 `Table.Resolve/FindUsages`。
-- 数据来源复用 Go 符号表，**不改 Snapshot ABI**。玩具语言按名字解析与 IDEA `PsiReference.resolve` 在真实 PSI 上会分叉，当前验证项目等价。
+- 数据来源复用 Go 符号表，**不改 Snapshot ABI**。初版曾按名字解析（`defsByName[name][0]`），已在 §16 升级为词法作用域精确绑定。
 
 **② 语义 op 本地短路 + Kotlin fallback**：
 - 新增 `SemanticCapable(op)`（op 9/10/11/16），与 `LocalCapable` 分离——`LocalCapable` 语义不变，`TestSemanticOpsStillCrossProcess` 仍通过。
@@ -402,3 +402,31 @@ children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路
 - `SnapshotRenewer.Install/ApplyWrite` 把 View/Table/ProjectIndex 作为一代整体原子替换（`atomic.Pointer`），陈旧 `SnapshotID` 写请求被拒，杜绝"新树+旧符号"撕裂。
 
 **测试**：新增 `semantic_local_test.go`（对象级引用导航 / 语义本地短路 == 跨进程 / 未绑回退 / 写换代与陈旧拒绝）；全量 Go 测试 + vet 全绿。docs/21 账本同步标注 4 个语义 op 可本地。
+
+## 16. 引用绑定：从"按名字"改为词法作用域精确边（2026-12-08）
+
+用户："肯定不能按照名字来啊。"——否定初版 `semantic.Build` 的按名字解析。
+
+**问题**：初版 `Table` 用 `defsByName[name]` / `refsByName[name]` 全局索引，`Resolve(ref)` 取
+`defsByName[name][0]`。两个函数各有参数 `a` 时，各自的 `return a` 都被绑到第一个 `a`；
+`FindUsages`/`Rename` 同样按名字反查，会误改同名但不同作用域的引用。这是实质错误的语义，
+不是性能问题。
+
+**改造**（`semantic/symbol.go`，ABI 不动——引用边属语义归 Go 符号表，Kotlin 只维护树）：
+- 玩具语言 AST 作用域链完整：`Identifier → Return → Block → Function → ParamList → Param`。
+- `Build` 两遍：① 识别定义(Function/Param)/引用(Identifier) 并定位名称 UTF-16 区间；
+  ② 对每个引用沿 parent 链找**所属 Function**，候选集限定在该函数的 Param 作用域内按名匹配，
+  未命中回退到同名函数名，仍无匹配视为未解析。
+- 结果**一次性物化为精确边**：`refToDef[refID]=defID` + `defToRefs[defID]=[]refID`。
+- `Resolve`/`FindUsages`/`Rename` 全部改查物化边，运行时零按名字匹配；`Resolve` 仍 O(1)。
+
+**测试**（`symbol_precise_test.go`，只增不改）：
+- `TestResolveScopedNotByName`：`func foo(a){return a;} func bar(a){return a;}` 两处 `a`
+  分别绑到各自函数的参数，FindUsages 互不串——按名字实现必然失败。
+- `TestRenameScopedNotByName`：rename foo 的 a 只产出 2 个 edit（foo 定义+foo 引用），
+  bar 段原封不动。
+- `TestResolveUnresolvedAndFunctionFallback`：未定义名 → 0；`return foo` → 绑到函数自身。
+- 全量 Go 测试 + vet 全绿；docs/21 账本同步纠正"按名字"措辞。
+
+**边界仍在**：玩具语言按作用域解析，与真实 IDEA `PsiReference.resolve` 的重载/泛型/闭包
+等精度仍有差距；接真实 PSI 时这 4 个 op 应改回 Kotlin 精确绑定（不绑定符号表即自动回退跨进程）。

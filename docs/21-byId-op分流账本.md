@@ -67,12 +67,13 @@ IDE 空白/注释过滤规则（code/visible leaf）的 op，Snapshot 无此信�
 
 > 2026-12-08 语义查询本地化后，op 9/10/11/16 若视图 `BindSymbols(Table)` 则由 Go
 > 符号表本地回答（`SemanticCapable` + `localSemanticCall`），零 IPC；未绑定时回退跨进程。
-> 数据来源是 Go 权威符号表的"按名字解析"（玩具语言语义），与 Kotlin `PsiReference.resolve`
-> 的 IDEA 精确绑定在真实 PSI 上会分叉——当前玩具语言验证项目等价。
+> 数据来源是 Go 权威符号表的**词法作用域精确绑定**（沿 AST parent 链限定所属函数，
+> 在函数参数作用域内匹配，物化 ref→def 边；同名不同作用域不串），**不是按名字**。
+> 详见 docs/17 §16。
 
 | op | 方法 | 归属（绑定符号表后） |
 |---|---|---|
-| 9 | resolveById | **可本地**：`Table.Resolve`（名字解析）；未绑回退 |
+| 9 | resolveById | **可本地**：`Table.Resolve`（精确边 O(1) 查表，非按名字）；未绑回退 |
 | 10 | getReferencesById | **可本地**：`Table.FindUsages`；未绑回退 |
 | 11 | isReferenceToById | **可本地**：resolve 结果比较；未绑回退 |
 | 16 | findReferenceElementByIdAtById | **可本地**：符号表按 rangeInElement 查引用；未绑回退 |
