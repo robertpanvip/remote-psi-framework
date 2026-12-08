@@ -44,6 +44,9 @@ class RealPsiByIdExecutor @JvmOverloads constructor(
     @Volatile
     private var readLockObserved: Boolean = false
 
+    /** 批量读锁外提：当前线程批量嵌套深度 >0 时 read() 跳过内层 runReadAction。 */
+    private val batchDepth = ThreadLocal.withInitial { 0 }
+
     init {
         // id 绑定：建树后对真实 PSI 树做 AST 前序遍历，前序序号即内部紧凑 id。
         ApplicationManager.getApplication().runReadAction(
@@ -83,8 +86,31 @@ class RealPsiByIdExecutor @JvmOverloads constructor(
 
     private fun externalRootId(): Long = toExternal(0L)
 
-    /** 所有 byId 方法统一在 IDEA 读锁内执行——真实 PSI 的线程约束。 */
+    /**
+     * 批量读锁外提：一次 runReadAction 包住整批子命令，batchDepth 标记让内部
+     * read() 跳过各自的内层锁——N 条子命令从 N 次读锁降到 1 次，并消除
+     * isReferenceTo→resolve 的嵌套读锁。线程局部，安全。
+     */
+    override fun runBatch(body: () -> ByteArray): ByteArray =
+        ApplicationManager.getApplication().runReadAction(
+            ThrowableComputable<ByteArray, RuntimeException> {
+                batchDepth.set(batchDepth.get() + 1)
+                readLockObserved = true
+                try {
+                    body()
+                } finally {
+                    batchDepth.set(batchDepth.get() - 1)
+                }
+            }
+        )
+
+    /** 所有 byId 方法统一在 IDEA 读锁内执行——真实 PSI 的线程约束。
+     *  批量上下文内读锁已由 runBatch 获取，直接执行以避免嵌套开销。 */
     private fun <T> read(body: () -> T): T {
+        if (batchDepth.get() > 0) {
+            readLockObserved = ApplicationManager.getApplication().isReadAccessAllowed
+            return body()
+        }
         return ApplicationManager.getApplication().runReadAction(
             ThrowableComputable<T, RuntimeException> {
                 readLockObserved = ApplicationManager.getApplication().isReadAccessAllowed

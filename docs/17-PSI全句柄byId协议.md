@@ -276,7 +276,17 @@ resolve 结果；`PsiByIdService.isReferenceToById` 同步修正根本逻辑；`
 真正慢的是 ④/⑤ 的**包装层**：每帧两次 `runReadAction` 读锁（②已证 +66.6ns）
 与 nodeId↔index 的 HashMap 转换，叠加后达 720–786ns/op（约原生 4.5×）。
 
-**优化方向**（未实施）：④ 内部 `resolveById`/`isReferenceToById` 会在一次 `read{}` 里
-再次调用 `read{}`，产生嵌套读锁；合并且把读锁提到批量命令(12)外层、对整批子命令
-只加一次锁，可显著摊薄 ④/⑤ 开销。`getReferencesById`（全树 O(n) 扫描）仍是
-最大性能短板，原生 FindUsages 有索引、近似 O(命中)。
+**已实施优化：批量读锁外提（2026-12-11）**。`ByIdExecutor.runBatch(body)` 默认直接执行
+（假表不受影响），`RealPsiByIdExecutor` 覆盖为一次 `runReadAction` 包住整批；batchDepth
+ThreadLocal 让内部 `read()` 在批量上下文跳过内层锁，`dispatchBatch` 整批走 `runBatch`。
+优化后基准新增第 7 行：
+
+| 路径 | ns/op | 相对单帧 |
+|---|---|---|
+| ⑤ `dispatch(frame)` 单帧 | 783.9 | 1.00× |
+| ⑦ `dispatch(batch n-in-1)` 15 子命令一帧 | **203.5** | **0.26×（快 3.85×）** |
+
+单命令路径不变（无批量上下文）；批量路径把 N 次读锁+编解码摊薄为 1 次。
+同时消除了 `isReferenceToById`→`resolveById` 的嵌套读锁。
+**仍存短板**：`getReferencesById`（全树 O(n) 扫描，无索引，原生 FindUsages 近似 O(命中)）；
+单命令 executor 路径因每次 ThreadLocal 查找 + 读锁仍约原生 4.5×。

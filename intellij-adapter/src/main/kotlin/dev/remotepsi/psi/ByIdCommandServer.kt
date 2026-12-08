@@ -88,6 +88,13 @@ class ByIdCommandServer private constructor(
 
         /** getElementTypeById(id) -> 协议 typeId（TYPE_<id> 的数字部分）；非该格式 -1。默认 -1。 */
         fun getElementTypeIdById(id: Long): Long = -1L
+
+        /**
+         * 批量读锁外提：默认直接执行 body（假表/无 IDEA 环境不受影响）。
+         * 接真实树的 executor 覆盖为「一次 runReadAction 包住整批」，其内部 read()
+         * 检测到批量上下文后跳过内层锁——N 条子命令从 N 次读锁降到 1 次。
+         */
+        fun runBatch(body: () -> ByteArray): ByteArray = body()
     }
 
     companion object {
@@ -243,35 +250,42 @@ class ByIdCommandServer private constructor(
         val f = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         val subCount = f.getInt(8)
         if (subCount < 0) return encode(1, LongArray(0))
-        var off = 16
-        val subResponses = ArrayList<ByteArray>(subCount)
-        for (i in 0 until subCount) {
-            if (off + 8 > payload.size) return encode(1, LongArray(0))
-            val len = f.getInt(off)
-            val pad = f.getInt(off + 4)
-            off += 8
-            if (len < 0 || off + len + pad > payload.size) return encode(1, LongArray(0))
-            val sub = ByteArray(len)
-            System.arraycopy(payload, off, sub, 0, len)
-            off += len + pad
-            subResponses.add(dispatch(sub)) // 递归：子帧走完全相同的分派
+
+        // 读锁外提：整批只加一次 IDEA 读锁（executor 覆盖 enterBatch 时生效），
+        // 子命令在批量上下文内跳过各自的 runReadAction，消除 N 次读锁与嵌套读锁。
+        fun runBatch(): ByteArray {
+            var off = 16
+            val subResponses = ArrayList<ByteArray>(subCount)
+            for (i in 0 until subCount) {
+                if (off + 8 > payload.size) return encode(1, LongArray(0))
+                val len = f.getInt(off)
+                val pad = f.getInt(off + 4)
+                off += 8
+                if (len < 0 || off + len + pad > payload.size) return encode(1, LongArray(0))
+                val sub = ByteArray(len)
+                System.arraycopy(payload, off, sub, 0, len)
+                off += len + pad
+                subResponses.add(dispatch(sub)) // 递归：子帧走完全相同的分派
+            }
+            // 打包响应：[u32 status=0][u32 subCount][每子: u32 len][u32 pad][bytes]
+            var size = 8
+            for (r in subResponses) size += 8 + r.size + ((8 - r.size % 8) % 8)
+            val out = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+            out.putInt(0, 0)
+            out.putInt(4, subResponses.size)
+            var o = 8
+            for (r in subResponses) {
+                val pad = (8 - r.size % 8) % 8
+                out.putInt(o, r.size)
+                out.putInt(o + 4, pad)
+                o += 8
+                System.arraycopy(r, 0, out.array(), o, r.size)
+                o += r.size + pad
+            }
+            return out.array()
         }
-        // 打包响应：[u32 status=0][u32 subCount][每子: u32 len][u32 pad][bytes]
-        var size = 8
-        for (r in subResponses) size += 8 + r.size + ((8 - r.size % 8) % 8)
-        val out = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
-        out.putInt(0, 0)
-        out.putInt(4, subResponses.size)
-        var o = 8
-        for (r in subResponses) {
-            val pad = (8 - r.size % 8) % 8
-            out.putInt(o, r.size)
-            out.putInt(o + 4, pad)
-            o += 8
-            System.arraycopy(r, 0, out.array(), o, r.size)
-            o += r.size + pad
-        }
-        return out.array()
+
+        return executor.runBatch { runBatch() }
     }
 
     /** 启动后台轮询线程。 */

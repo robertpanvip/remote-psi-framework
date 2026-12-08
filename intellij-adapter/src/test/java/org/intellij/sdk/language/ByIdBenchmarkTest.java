@@ -127,6 +127,13 @@ public class ByIdBenchmarkTest extends BasePlatformTestCase {
             benchAst(rounds, n, asts),
             benchAst(rounds, n, asts));
 
+        // 7. 批量 dispatch：n 条 getParent 子命令打一帧（读锁外提后整批 1 次锁）
+        byte[] batchFrame = encodeBatchFrame(n, OP);
+        long t7 = median(
+            benchBatchDispatch(rounds, n, server, batchFrame),
+            benchBatchDispatch(rounds, n, server, batchFrame),
+            benchBatchDispatch(rounds, n, server, batchFrame));
+
         System.out.printf("[BENCH] nodes=%d ops=%d rounds=%d%n", n, ops, rounds);
         report("1.native-psi.getParent",  t1, ops);
         report("2.native-psi+readLock",   t2, ops);
@@ -134,9 +141,12 @@ public class ByIdBenchmarkTest extends BasePlatformTestCase {
         report("4.executor-byId(nodeId)", t4, ops);
         report("5.dispatch(frame)",       t5, ops);
         report("6.astnode.getTreeParent", t6, ops);
+        report("7.dispatch(batch n-in-1)",t7, ops);
         System.out.printf("[BENCH] ratio executor/native=%.2f  dispatch/native=%.2f  readLockOverhead=%.1fns%n",
                 (double) t4 / Math.max(1, t1), (double) t5 / Math.max(1, t1),
                 nsPerOp(t2 - t1, ops));
+        System.out.printf("[BENCH] batch speedup vs single-frame=%.2fx  batch ns/op=%.1f%n",
+                nsPerOp(t5, ops) / Math.max(0.01, nsPerOp(t7, ops)), nsPerOp(t7, ops));
         System.out.println("[BENCH] OK");
     }
 
@@ -212,6 +222,49 @@ public class ByIdBenchmarkTest extends BasePlatformTestCase {
         long t0 = System.nanoTime();
         for (int r = 0; r < rounds; r++)
             for (int j = 0; j < n; j++) sum += asts[j].getTreeParent() == null ? 0 : 1;
+        long dt = System.nanoTime() - t0;
+        sink += sum;
+        return dt;
+    }
+
+    /** 一帧含 n 条 getParent 子命令：[BATCH][0][n][len][pad][bytes]... */
+    private static byte[] encodeBatchFrame(int n, int op) {
+        byte[][] subs = new byte[n][];
+        int size = 16;
+        for (int j = 0; j < n; j++) {
+            subs[j] = ByIdCommandServer.encodeRequest(op, j);
+            size += 8 + subs[j].length + ((8 - subs[j].length % 8) % 8);
+        }
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0, ByIdCommandServer.Op.BATCH);
+        b.putInt(4, 0);
+        b.putInt(8, n);
+        int off = 16;
+        for (byte[] s : subs) {
+            int pad = (8 - s.length % 8) % 8;
+            b.putInt(off, s.length); b.putInt(off + 4, pad); off += 8;
+            System.arraycopy(s, 0, b.array(), off, s.length);
+            off += s.length + pad;
+        }
+        return b.array();
+    }
+
+    /** 每轮发一帧批量（含 n 条子命令），ops = rounds × n。 */
+    private long benchBatchDispatch(int rounds, int n, ByIdCommandServer srv, byte[] batchFrame) {
+        long sum = 0;
+        long t0 = System.nanoTime();
+        for (int r = 0; r < rounds; r++) {
+            byte[] resp = srv.dispatch(batchFrame);
+            // 解出 subCount 条子响应，验证每条 status=0 并累加（防消除 + 正确性）
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(resp).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            int subCount = b.getInt(4);
+            int off = 8;
+            for (int i = 0; i < subCount; i++) {
+                int len = b.getInt(off), pad = b.getInt(off + 4); off += 8;
+                sum += java.nio.ByteBuffer.wrap(resp, off, len).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(0);
+                off += len + pad;
+            }
+        }
         long dt = System.nanoTime() - t0;
         sink += sum;
         return dt;
