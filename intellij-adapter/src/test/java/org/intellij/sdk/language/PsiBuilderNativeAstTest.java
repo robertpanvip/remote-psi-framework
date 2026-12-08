@@ -101,6 +101,11 @@ public class PsiBuilderNativeAstTest extends BasePlatformTestCase {
         GoDrivenParserDefinition definition = new GoDrivenParserDefinition();
         com.intellij.lang.LanguageParserDefinitions.INSTANCE.addExplicitExtension(
                 GoDrivenLanguage.INSTANCE, definition);
+        // 子节点的 elementType 属于 SimpleLanguage；ASTNode.getPsi() 会按 elementType
+        // 的 language 查找 ParserDefinition.createElement。补注册后应恢复整棵 PSI 树。
+        com.intellij.lang.ParserDefinition simpleDef = new SimpleMinDefinition();
+        com.intellij.lang.LanguageParserDefinitions.INSTANCE.addExplicitExtension(
+                SimpleLanguage.INSTANCE, simpleDef);
         com.intellij.openapi.fileTypes.FileTypeManager.getInstance().associateExtension(
                 GoDrivenFileType.INSTANCE, "gd");
         GoDrivenContext.CURRENT.set(protocol);
@@ -137,6 +142,8 @@ public class PsiBuilderNativeAstTest extends BasePlatformTestCase {
                 }
             }
             System.out.println("[PK-POC-FULL] PsiTreeUtil visited=" + visited + ", PROPERTY count=" + propCount);
+            assertTrue("registered ParserDefinition must make PsiTreeUtil traverse the whole PSI tree", visited > 0);
+            assertTrue("PROPERTY child must be reachable through the native PSI tree", propCount > 0);
 
             // 直接检查 AST 子节点的 PSI 链接（区分「PSI 懒包装」与「子节点无 PSI」）
             ASTNode first = node.getFirstChildNode();
@@ -147,12 +154,26 @@ public class PsiBuilderNativeAstTest extends BasePlatformTestCase {
             }
             PsiElement[] direct = file.getChildren();
             System.out.println("[PK-POC-FULL] file.getChildren().length=" + direct.length);
+            System.out.println("[PK-POC-DIAG] file.isValid=" + file.isValid());
+            System.out.println("[PK-POC-DIAG] first.lang=" + first.getElementType().getLanguage()
+                    + " file.lang=" + node.getElementType().getLanguage());
+            System.out.println("[PK-POC-DIAG] pd(Simple)="
+                    + com.intellij.lang.LanguageParserDefinitions.INSTANCE.forLanguage(
+                            org.intellij.sdk.language.SimpleLanguage.INSTANCE));
+            System.out.println("[PK-POC-DIAG] pd(GoDriven)="
+                    + com.intellij.lang.LanguageParserDefinitions.INSTANCE.forLanguage(GoDrivenLanguage.INSTANCE));
+            System.out.println("[PK-POC-DIAG] direct[0].class="
+                    + (direct.length > 0 ? direct[0].getClass().getName() : "none")
+                    + " .getNode()=" + (direct.length > 0 ? String.valueOf(direct[0].getNode()) : "none")
+                    + " .isValid=" + (direct.length > 0 ? direct[0].isValid() : "none"));
             assertTrue("root PSI <-> AST bidirectional link", file.getNode() == node && node.getPsi() == file);
             // 注：子节点 getPsi() 为 null 是因为 createElement 用了通用 ASTWrapperPsiElement。
             // 要得到完整 PSI 树，语言插件必须为每种节点类型返回具体 PSI 类 —— 这正是
             // 「原生 AST 不等于所有 PSI 功能自动完成」的关键结论，不作为 PoC 失败。
         } finally {
             GoDrivenContext.CURRENT.remove();
+            com.intellij.lang.LanguageParserDefinitions.INSTANCE.removeExplicitExtension(
+                    SimpleLanguage.INSTANCE, simpleDef);
             com.intellij.lang.LanguageParserDefinitions.INSTANCE.removeExplicitExtension(
                     GoDrivenLanguage.INSTANCE, definition);
             com.intellij.openapi.fileTypes.FileTypeManager.getInstance().removeAssociatedExtension(

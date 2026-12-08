@@ -28,7 +28,7 @@
 | B | Go 输出的语法事件能驱动 PsiBuilder 构建出与 IDEA 原生 parser 一致的 AST | 事件驱动 `PsiParser`：`START→mark()`、`ADV→advanceLexer()`、`END→done(type)` | ✅ **成立**。批量 30 例：`tokenMismatches=0`，27 例树逐字节一致 |
 | C | 构建出的 AST 是"真原生"，`getNode()` 返回真实 ASTNode | `ASTWrapperPsiElement(built).getNode() == built` | ✅ **成立**（区别于现有 `RemotePsiElement.getNode()==null`） |
 | D | 走完整 `PsiFileFactory` 流程后，根节点 PSI↔AST 双向链接成立 | 自定义 Language + ParserDefinition + FileType，`createFileFromText` | ✅ **成立**：`file.getNode()==node && node.getPsi()==file` |
-| E | 原生 AST 意味着所有 PSI 功能（PsiTreeUtil 遍历子节点等）自动可用 | `PsiTreeUtil.findChildrenOfType` / `file.getChildren()` | ❌ **不成立**：子节点 `getPsi()==null`，`PsiTreeUtil visited=0` |
+| E | 原生 AST + **正确注册的 `ParserDefinition`** ⇒ PSI 树导航能力（`PsiTreeUtil` 遍历、`getChildren`、`findChildrenOfType`、`getNode`/`getPsi`）自动可用 | `PsiTreeUtil.findChildrenOfType` / `file.getChildren()` | ✅ **成立**（2026-12-09 修正，见 §4.3/§4.4）：补注册 `SimpleLanguage` 的 `SimpleMinDefinition` 后 `visited=6`、每个子节点 `getPsi()!=null` 且 `getNode()!=null`。早先 `visited=0` 是 PoC 未注册 **elementType 所属 language** 的 `ParserDefinition` 导致的缺陷，不是路线限制 |
 
 ## 3. PoC 实现
 
@@ -95,10 +95,44 @@ PsiBuilder 只在"某次 advance 期间"把跳过的 token attach 到打开的 m
 file class = GoDrivenPsiFile
 tree == IDEA 原生树
 root getPsi()=<file>, bidirectional OK
-first AST child type=PROPERTY, getPsi()=null
+first AST child type=PROPERTY, getPsi()=ASTWrapperPsiElement   <-- 见 §4.4
 file.getChildren().length=1
-PsiTreeUtil visited=0
+PsiTreeUtil visited=6, PROPERTY count=1                       <-- 见 §4.4
 ```
+
+### 4.4 重要修正：子节点 `getPsi()`/`PsiTreeUtil` 在正确注册后**成立**
+
+早先实测得到 `getPsi()==null`、`PsiTreeUtil visited=0`，一度写成"原生 AST 不等于 PSI 功能自动可用"。
+经诊断这是 **PoC 自身的注册缺陷**：Go 事件构建的树中，子节点的 `IElementType` 是
+`SimpleTypes.PROPERTY` 等，其 `getLanguage()` 返回 `SimpleLanguage`；而 PoC 只向
+`LanguageParserDefinitions` 注册了 `GoDrivenLanguage` 的 `GoDrivenParserDefinition`，
+`SimpleLanguage` 对应的定义是 `null`。
+
+`ASTNodeImpl.getPsi()` 的链接建立路径是：
+
+```
+ASTNode.getPsi()
+  -> SharedImplUtil: 按 node.getElementType().getLanguage() 查 ParserDefinition
+  -> ParserDefinition.createElement(node)  // 通用 ASTWrapperPsiElement 即可
+  -> node.setPsi(wrapper)  // AST ↔ PSI 双向链接
+```
+
+因此 `createElement` 从未被调用，子节点自然没有 PSI 包装。修正方式：
+在 `runFullFlow` 中额外注册 `SimpleLanguage -> SimpleMinDefinition`（其 `createElement`
+返回通用 `ASTWrapperPsiElement`）。修正后实测：
+
+```
+visit #1..#6  nodeType=PROPERTY/KEY/WS/SEPARATOR/WS/VALUE  psiGetNode=ok  nodeGetPsi=ok
+PsiTreeUtil visited=6, PROPERTY count=1
+first AST child type=PROPERTY, getPsi()=com.intellij.extapi.psi.ASTWrapperPsiElement
+file.getChildren().length=1, direct[0].class=ASTWrapperPsiElement, isValid=true
+```
+
+**结论修正**：只要满足两个前提——(1) 树是原生 `ASTNode`；(2) 每个 `IElementType`
+所属 language 都注册了 `ParserDefinition`——那么 `PsiTreeUtil` 遍历、`getChildren()`、
+`findChildrenOfType()`、`getNode()`、`getPsi()` 这些**树结构级能力全部自动可用**，
+且**不需要具体 PSI 子类**，通用 `ASTWrapperPsiElement` 即可。真正"不会自动"的是
+**语义级能力**（见 §5.2），两者此前被混为一谈。
 
 ## 5. 结论与判断
 
@@ -110,20 +144,28 @@ PsiTreeUtil visited=0
    构建出的 AST 与 IDEA 原生 parser 逐字节一致（27/30，差异是边界而非语法）。
 3. **AST 所有权真正交还 IntelliJ**：`getNode()` 返回真实 ASTNode（解决当前代理方案的核心痛点），
    完整 PsiFile 流程下根节点双向链接成立。
+4. **树结构级 PSI 能力免费**：正确注册 `ParserDefinition` 后，`PsiTreeUtil` / `getChildren()` /
+   `findChildrenOfType()` / `getPsi()` 全部自动可用（见 §4.4，通用 wrapper 即可）。
 
 ### 5.2 必须正视的成本（不是"自动完成"）
 
-1. **PSI 层仍需语言插件配套**：`createElement` 若返回通用 `ASTWrapperPsiElement`，
-   子节点 `getPsi()` 为 null、`PsiTreeUtil` 遍历不到子节点。要让 FoldingBuilder /
-   Annotator / Reference / StructureView 工作，仍需为每种节点类型提供具体 PSI 类——
-   即**原生 AST 不等于 PSI 功能自动可用**。这条路线解决的是"ASTNode 所有权与 getNode()"，
-   不是"PSI 生态免费获得"。
-2. **Token 所有权需二选一**：Go lexer 作为唯一实现（本 PoC 采用）能避免双份词法逻辑，
+1. **树结构级 PSI 能力自动可用（已修正）**：原生 AST + 正确注册的 `ParserDefinition`
+   即可让 `PsiTreeUtil`、`getChildren()`、`findChildrenOfType()`、`getNode()`/`getPsi()`
+   全部工作，通用 `ASTWrapperPsiElement` 足够，无需具体 PSI 子类（见 §4.4 实测）。
+   前提是**每个 elementType 所属 language 都注册了 ParserDefinition**——PoC 早先的
+   `visited=0` 就是漏注册 `SimpleLanguage` 所致。
+2. **语义级能力仍需语言插件配套（不会自动）**：Rename / Goto / Reference / Annotator /
+   Folding / Completion / StructureView 依赖具体 PSI 类实现的接口（`PsiNamedElement`、
+   `PsiReference`）、`PsiReferenceContributor`、`Annotator`、`FoldingBuilder` 等。
+   Go 只输出语法结构与 token，**不输出语义**（谁是声明、谁是引用、作用域、类型），
+   因此这些功能不会自动获得。本路线解决的是"ASTNode 所有权 + 树导航免费"，
+   不是"语义生态免费"。
+3. **Token 所有权需二选一**：Go lexer 作为唯一实现（本 PoC 采用）能避免双份词法逻辑，
    但要精确复刻 PsiBuilder 对 whitespace/comment 的 skipped-token 语义（3 例边界即此类）。
-3. **增量解析**：`PsiBuilderImpl` 提供了接受 `PsiFile + 原树` 的构造重载、`getLightTree()`
+4. **增量解析**：`PsiBuilderImpl` 提供了接受 `PsiFile + 原树` 的构造重载、`getLightTree()`
    与 `ConvertFromTokensToASTBuilder`（基于 diff 的树更新），说明**增量更新有原生基础**；
    但如何把 Go 的局部重解析结果映射到 IntelliJ 的重新解析生命周期，仍需专门设计。
-4. **协议与传输**：本 PoC 用文本协议验证语义；生产需紧凑二进制事件流 + 版本字段
+5. **协议与传输**：本 PoC 用文本协议验证语义；生产需紧凑二进制事件流 + 版本字段
    （DocumentVersion / ParserVersion）+ 共享内存批量传输，这部分与现有 Snapshot 基础设施可复用。
 
 ### 5.3 与现有方案对比
@@ -133,7 +175,8 @@ PsiTreeUtil visited=0
 | AST 所有权 | Go | IntelliJ |
 | `getNode()` | 代理，部分返回 null | ✅ 真实 ASTNode |
 | 词法实现 | Go（唯一） | Go（唯一，本 PoC）或 Java |
-| PSI 生态 | 需全面适配 | AST 原生，但 **PSI 类仍需插件配套** |
+| 树导航（getNode/getPsi/PsiTreeUtil） | 代理，部分失效 | ✅ 原生自动可用（通用 wrapper 即可，需按 elementType language 注册 ParserDefinition） |
+| 语义生态（Rename/Goto/Ref/Folding/Annotator） | 需全面适配 | AST 原生，但 **语义实现仍需插件配套** |
 | 跨进程 | 查询零 IPC（共享内存读快照） | 构建完成后查询零 IPC（全在 IDE 进程内） |
 | 构建成本 | 发布 Snapshot | 每次文档变化需重新构建原生 AST |
 | 增量更新 | Snapshot 换代 | 需映射 Go 局部重解析 ↔ PsiBuilder diff |
