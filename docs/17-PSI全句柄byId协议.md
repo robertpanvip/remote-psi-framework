@@ -347,3 +347,37 @@ children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路
 **一致性保障**：`TestLocalShortcutMatchesCrossProcess` 对全部 39 个可本地 op case
 逐一比对「本地短路 client」与「纯跨进程 client」的结果，全部一致（含帧编解码路径）。
 本地实现与 Kotlin 语义的对齐靠逐方法对照 `PsiByIdService.kt`（见 docs/21 账本逐条出处）。
+
+## 14. Go 侧物化为对象树（2026-12-08，用户："直接搞成 go 对象，里面有结构"）
+
+用户指出"拉平写法性能低"，要求把 Go 侧本地树从「扁平数组 + nodeId→index 映射 +
+查询时现算」改成**真正的 Go 对象树**：每个节点是 `*LocalNode`，结构关系用指针直接表达。
+
+**改造**（`local_tree.go` / `local_ops.go`）：
+- `LocalNode` 物化 `NodeRecord` 全部标量，并持有 `parent/firstChild/lastChild/
+  nextSibling/prevSibling/children` 指针；构造时 O(n) 连指针、推导 `lastChild/prevSibling`。
+- 对象级导航 API：`Node(id)→*LocalNode`、`Root()`，以及 `Parent()/Children()/
+  IsAncestorOf()/DepthFrom()/CommonAncestorWith()/DeepestFirst()/Text()/TextRange()`
+  等访问器，全部 **nil 安全**（链式 `node.Parent().Parent()` 不 panic）。
+- 语言服务可直接操作对象树，不再"发 id → 查 map → 读数组"；`local_ops.go` 所有
+  本地 op 底层实现改写为走对象指针。
+- **byId 兼容门面签名不变**：`Parent(id)/Children(id)/...` 内部委托对象树，
+  `ByIdClient` 分流与 39 case 一致性测试完全不用改。
+
+**基准**（AMD EPYC，ns/op，零 alloc）：
+
+| 路径 | ns/op | 说明 |
+|---|---|---|
+| `ptr.Parent().ID()` 纯对象指针导航 | **0.89** | 语言服务持有 `*LocalNode` 的真实用法，无 map 查找 |
+| `view.Parent(id)` byId 门面 | 5.3 | 每次 id→node 哈希查找（兼容路径） |
+| `client.Call` 本地短路 | 35 | 含帧编解码 |
+| `client.Call` 跨进程 | ~1,900,000 | 语义 op 才付此代价 |
+
+纯指针导航比门面快约 6×：**对象树把结构查询从"哈希查表"降为"结构体字段读取"**。
+这是"Go 侧维护一棵带结构的对象树"的核心收益，且结构查询仍零 IPC、语义 op 仍跨进程。
+
+**修复**：构造对象树时发现 `prevSibling` 赋值方向写反（`prev.prevSibling=c` 应为
+`c.prevSibling=prev`），已修正；`TestLocalTreeViewCorrectness` 捕获并回归通过。
+
+**测试**：新增 `local_node_test.go`（`TestLocalNodeObjectTree` / `TestLocalNodeNilSafety`）
+验证对象指针与门面结果一致、nil 安全；全量 Go 测试 + vet 全绿。

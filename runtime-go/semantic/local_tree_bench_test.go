@@ -181,6 +181,59 @@ func BenchmarkLocalTreeParent(b *testing.B) {
 	}
 }
 
+// BenchmarkLocalNodeParent 直接走对象树指针导航（语言服务的典型用法）：
+// 先 Node(id) 取一次对象，之后 node.Parent().ID() 全部是指针读，无 map 查找。
+func BenchmarkLocalNodeParent(b *testing.B) {
+	data, _, ids := buildTestSnapshot(b, 64)
+	view, err := NewLocalTreeView(data)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSink = view.Node(ids[1+(i%63)]).Parent().ID()
+	}
+}
+
+// BenchmarkLocalNodePtrNavigation 语言服务的真实用法：一次性把节点指针取到 slice，
+// 之后 node.Parent() 全是纯指针读，零 map 查找（对比门面每次 id→index 查表）。
+func BenchmarkLocalNodePtrNavigation(b *testing.B) {
+	data, _, ids := buildTestSnapshot(b, 64)
+	view, err := NewLocalTreeView(data)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ptrs := make([]*LocalNode, 63)
+	for i := range ptrs {
+		ptrs[i] = view.Node(ids[1+i])
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		benchSink = ptrs[i%63].Parent().ID()
+	}
+}
+
+// BenchmarkLocalNodeWalkChildren 纯对象指针遍历子树，不产生 []uint64 分配。
+func BenchmarkLocalNodeWalkChildren(b *testing.B) {
+	data, rootID, _ := buildTestSnapshot(b, 64)
+	view, err := NewLocalTreeView(data)
+	if err != nil {
+		b.Fatal(err)
+	}
+	root := view.Node(rootID)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		var sum uint64
+		for _, c := range root.Children() {
+			sum += c.ID()
+		}
+		benchSink = sum
+	}
+}
+
 func BenchmarkByIdClientParent(b *testing.B) {
 	data, _, ids := buildTestSnapshot(b, 64)
 	view, err := NewLocalTreeView(data)

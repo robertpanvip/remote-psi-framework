@@ -14,9 +14,13 @@ IDE 空白/注释过滤规则（code/visible leaf）的 op，Snapshot 无此信�
 
 | 归属 | 数量 | 路径 |
 |---|---|---|
-| 本地可答 | 37 | `LocalTreeView.localCall`（O(1) 或 O(descendants)/O(depth)） |
+| 本地可答 | 37 | `LocalTreeView.localCall` → `LocalNode` 对象树指针（O(1) 或 O(descendants)/O(depth)） |
 | 必须跨进程 | 15 | `ByIdClient.Call` → SPSC 环 → Kotlin executor |
 | 传输层 | 1 | `OpBatch`，子命令逐条再分流 |
+
+> Go 侧本地树已物化为 `*LocalNode` 对象树（见 docs/17 §14）：节点直接持有
+> parent/children/sibling 指针，语言服务可零查表导航（纯指针 0.89ns）；byId 门面
+> `Parent(id)` 等签名保留兼容，内部委托对象树。`LocalCapable` 分流判定不受影响。
 
 ## 37 个本地可答 op
 

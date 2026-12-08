@@ -8,6 +8,9 @@
 //     navigationElement/originalElement/isEquivalentTo/isPhysical/isWritable(21/22/24/26/27)、
 //     nextCodeLeaf/nextVisibleLeaf(51/52)（依赖 IDE 空白/注释过滤规则）。
 //   - OpBatch(12) 是传输层，子命令逐条再分流。
+//
+// 本地实现全部走 LocalNode 对象指针（parent/children/sibling 直读），
+// 每个算法注释对齐对应 PsiByIdService.kt 方法语义。
 package semantic
 
 // 负值常量：Kotlin 侧 intArrayOf(-1,-1).toLong() 写入 u64 = ^uint64(0)。
@@ -71,20 +74,22 @@ func (v *LocalTreeView) localCall(op ByIdOp, args []uint64) (ids []uint64, ok bo
 		if !v.Contains(arg(0)) {
 			return nullID, true
 		}
-		return []uint64{v.rootID}, true
+		return []uint64{v.RootID()}, true
 	case OpFindChildrenOfTypeById:
 		return v.findChildrenOfType(arg(0), arg(1), false), true
 	case OpGetTextRangeById:
-		if !v.Contains(arg(0)) {
+		n := v.Node(arg(0))
+		if n == nil {
 			return []uint64{negOneU64, negOneU64}, true // -1,-1
 		}
-		s, e := v.TextRange(arg(0))
+		s, e := n.TextRange()
 		return []uint64{uint64(s), uint64(e)}, true
 	case OpGetElementTypeById:
-		if !v.Contains(arg(0)) {
+		n := v.Node(arg(0))
+		if n == nil {
 			return nullID, true
 		}
-		return []uint64{uint64(v.ElementType(arg(0)))}, true
+		return []uint64{uint64(n.TypeID())}, true
 
 	// ── 批次 1：标量导航 ────────────────────────────────────────────────
 	case OpFindElementByIdAtById:
@@ -95,9 +100,9 @@ func (v *LocalTreeView) localCall(op ByIdOp, args []uint64) (ids []uint64, ok bo
 	case OpGetStartOffsetInParentById:
 		return []uint64{uint64(v.startOffsetInParent(arg(0)))}, true
 	case OpGetTextLengthById:
-		return []uint64{uint64(v.textLength(arg(0)))}, true
+		return []uint64{uint64(v.Node(arg(0)).TextLength())}, true
 	case OpGetTextOffsetById:
-		return []uint64{uint64(v.textOffset(arg(0)))}, true
+		return []uint64{uint64(v.Node(arg(0)).StartUTF16())}, true
 
 	// ── 批次 2 可本地者 ─────────────────────────────────────────────────
 	case OpIsValidById:
@@ -129,10 +134,11 @@ func (v *LocalTreeView) localCall(op ByIdOp, args []uint64) (ids []uint64, ok bo
 	case OpCountChildrenOfTypeById:
 		return []uint64{uint64(len(v.findChildrenOfType(arg(0), arg(1), false)))}, true
 	case OpInstanceOfById:
-		if !v.Contains(arg(0)) {
+		n := v.Node(arg(0))
+		if n == nil {
 			return []uint64{0}, true
 		}
-		if uint64(v.ElementType(arg(0))) == arg(1) {
+		if uint64(n.TypeID()) == arg(1) {
 			return []uint64{1}, true
 		}
 		return []uint64{0}, true
@@ -145,18 +151,18 @@ func (v *LocalTreeView) localCall(op ByIdOp, args []uint64) (ids []uint64, ok bo
 	case OpTreeWalkUpById:
 		return v.treeWalkUp(arg(0), arg(1)), true
 	case OpGetDeepestFirstById:
-		return []uint64{v.deepestFirst(arg(0))}, true
+		return []uint64{v.Node(arg(0)).DeepestFirst().ID()}, true
 	case OpGetDeepestLastById:
-		return []uint64{v.deepestLast(arg(0))}, true
+		return []uint64{v.Node(arg(0)).DeepestLast().ID()}, true
 	case OpIsAncestorById:
-		if v.isAncestor(arg(0), arg(1), arg(2) != 0) {
+		if v.Node(arg(0)).IsAncestorOf(v.Node(arg(1)), arg(2) != 0) {
 			return []uint64{1}, true
 		}
 		return []uint64{0}, true
 	case OpGetDepthById:
-		return []uint64{uint64(v.depth(arg(0), arg(1)))}, true
+		return []uint64{uint64(v.Node(arg(1)).DepthFrom(v.Node(arg(0))))}, true
 	case OpFindCommonContextById:
-		return []uint64{v.commonAncestor(arg(0), arg(1))}, true
+		return []uint64{v.Node(arg(0)).CommonAncestorWith(v.Node(arg(1))).ID()}, true
 	case OpFindElementOfClassAtOffsetById:
 		return []uint64{v.findElementOfClassAtOffset(arg(0), arg(1), arg(2), arg(3) != 0)}, true
 	case OpNextLeafById:
@@ -169,55 +175,46 @@ func (v *LocalTreeView) localCall(op ByIdOp, args []uint64) (ids []uint64, ok bo
 	return nil, false
 }
 
-// ── 本地实现：全部按 PsiByIdService.kt 语义逐条对齐 ─────────────────────
+// ── 本地实现：全部走 LocalNode 对象指针，按 PsiByIdService.kt 语义对齐 ──
 
 // findChildrenOfType：递归后代中 typeId 匹配者；firstOnly=true 只取第一个，无匹配 NULL_ID。
 // Kotlin 用 collectDescendants（前序递归）+ typeIdOf 过滤，顺序一致。
 func (v *LocalTreeView) findChildrenOfType(id, typeID uint64, firstOnly bool) []uint64 {
 	var out []uint64
-	var walk func(uint64)
-	walk = func(idx uint64) {
-		for _, c := range v.children[idx] {
-			ci, ok := v.indexByID[c]
-			if !ok {
-				continue
-			}
-			if uint64(v.nodes[ci].TypeID) == typeID {
-				out = append(out, c)
+	var walk func(*LocalNode)
+	walk = func(n *LocalNode) {
+		for _, c := range n.Children() {
+			if uint64(c.TypeID()) == typeID {
+				out = append(out, c.ID())
 				if firstOnly {
 					return
 				}
 			}
-			walk(ci)
+			walk(c)
 			if firstOnly && len(out) > 0 {
 				return
 			}
 		}
 	}
-	i, ok := v.indexByID[id]
-	if ok {
-		walk(i)
+	if n := v.Node(id); n != nil {
+		walk(n)
 	}
 	return out
 }
 
 func (v *LocalTreeView) findChildrenOfAnyType(id uint64, set map[uint64]bool) []uint64 {
 	var out []uint64
-	var walk func(uint64)
-	walk = func(idx uint64) {
-		for _, c := range v.children[idx] {
-			ci, ok := v.indexByID[c]
-			if !ok {
-				continue
+	var walk func(*LocalNode)
+	walk = func(n *LocalNode) {
+		for _, c := range n.Children() {
+			if set[uint64(c.TypeID())] {
+				out = append(out, c.ID())
 			}
-			if set[uint64(v.nodes[ci].TypeID)] {
-				out = append(out, c)
-			}
-			walk(ci)
+			walk(c)
 		}
 	}
-	if i, ok := v.indexByID[id]; ok {
-		walk(i)
+	if n := v.Node(id); n != nil {
+		walk(n)
 	}
 	return out
 }
@@ -225,54 +222,49 @@ func (v *LocalTreeView) findChildrenOfAnyType(id uint64, set map[uint64]bool) []
 // findElementByIdAt：Kotlin `e.findElementAt(offset)` —— offset 相对该元素起点，
 // 返回该偏移处覆盖它的最深后代（含自身）；越界返回 NULL。
 func (v *LocalTreeView) findElementByIdAt(id, offset uint64) uint64 {
-	start, end := v.TextRange(id)
-	abs := uint64(start) + offset // offset 相对元素起点
-	if start == 0 && end == 0 && !v.Contains(id) {
+	n := v.Node(id)
+	if n == nil {
 		return ByIdNull
 	}
+	start, end := n.TextRange()
+	abs := uint64(start) + offset // offset 相对元素起点
 	if abs < uint64(start) || abs >= uint64(end) {
 		return ByIdNull
 	}
 	// 从该元素子树下钻（不是全树根），对齐 PSI findElementAt 的“在该元素内”语义。
-	idx, ok := v.indexByID[id]
-	if !ok {
-		return ByIdNull
-	}
-	return v.deepestCovering(idx, abs)
+	return deepestCovering(n, abs).ID()
 }
 
-func (v *LocalTreeView) deepestCovering(idx uint64, abs uint64) uint64 {
-	best := idx
+// deepestCovering 从节点 n 出发，沿覆盖绝对偏移 abs 的 firstChild 链下钻到最深元素。
+func deepestCovering(n *LocalNode, abs uint64) *LocalNode {
+	best := n
 	for {
-		fc := v.nodes[best].FirstChildIndex
-		if fc == snapshotInvalid {
-			break
-		}
-		next := snapshotInvalid
-		for c := fc; c != snapshotInvalid && c < uint64(len(v.nodes)); c = v.nodes[c].NextSiblingIndex {
-			if abs >= uint64(v.nodes[c].StartUTF16) && abs < uint64(v.nodes[c].EndUTF16) {
+		next := (*LocalNode)(nil)
+		for c := best.FirstChild(); c != nil; c = c.NextSibling() {
+			cs, ce := c.TextRange()
+			if abs >= uint64(cs) && abs < uint64(ce) {
 				next = c
 				break
 			}
 		}
-		if next == snapshotInvalid {
+		if next == nil {
 			break
 		}
 		best = next
 	}
-	return v.nodeID(best)
+	return best
 }
 
 func (v *LocalTreeView) startOffsetInParent(id uint64) int64 {
-	i, ok := v.indexByID[id]
-	if !ok {
+	n := v.Node(id)
+	if n == nil {
 		return -1
 	}
-	p := v.nodes[i].ParentIndex
-	if p == snapshotInvalid {
-		return int64(v.nodes[i].StartUTF16)
+	p := n.Parent()
+	if p == nil {
+		return int64(n.StartUTF16())
 	}
-	return int64(v.nodes[i].StartUTF16) - int64(v.nodes[p].StartUTF16)
+	return int64(n.StartUTF16()) - int64(p.StartUTF16())
 }
 
 func (v *LocalTreeView) textRangeInParent(id uint64) []uint64 {
@@ -280,37 +272,21 @@ func (v *LocalTreeView) textRangeInParent(id uint64) []uint64 {
 	if start < 0 {
 		return []uint64{negOneU64, negOneU64}
 	}
-	return []uint64{uint64(start), uint64(start) + uint64(v.textLength(id))}
-}
-
-func (v *LocalTreeView) textLength(id uint64) int64 {
-	i, ok := v.indexByID[id]
-	if !ok {
-		return -1
-	}
-	return int64(v.nodes[i].EndUTF16) - int64(v.nodes[i].StartUTF16)
-}
-
-func (v *LocalTreeView) textOffset(id uint64) int64 {
-	i, ok := v.indexByID[id]
-	if !ok {
-		return -1
-	}
-	return int64(v.nodes[i].StartUTF16)
+	return []uint64{uint64(start), uint64(start) + uint64(v.Node(id).TextLength())}
 }
 
 // textContains：Kotlin 以 UTF-16 字符(ch)在元素文本内查找；本地按 rune 扫源码片段。
 func (v *LocalTreeView) textContains(id, ch uint64) uint64 {
-	i, ok := v.indexByID[id]
-	if !ok || ch > 0x10FFFF {
+	n := v.Node(id)
+	if n == nil || ch > 0x10FFFF {
 		return 0
 	}
 	r := rune(ch)
-	lo, hi := int(v.nodes[i].StartByte), int(v.nodes[i].EndByte)
-	if lo < 0 || hi > len(v.sourceText) || lo > hi {
+	lo, hi := int(n.StartByte()), int(n.EndByte())
+	if n.view == nil || lo < 0 || hi > len(n.view.sourceText) || lo > hi {
 		return 0
 	}
-	for _, rr := range string(v.sourceText[lo:hi]) {
+	for _, rr := range string(n.view.sourceText[lo:hi]) {
 		if rr == r {
 			return 1
 		}
@@ -319,39 +295,38 @@ func (v *LocalTreeView) textContains(id, ch uint64) uint64 {
 }
 
 func (v *LocalTreeView) parentOfType(id, typeID uint64, strict bool) uint64 {
-	cur := id
-	if strict {
-		cur = v.Parent(id)
+	cur := v.Node(id)
+	if cur == nil {
+		return ByIdNull
 	}
-	for cur != ByIdNull {
-		if v.ElementType(cur) == uint32(typeID) {
-			return cur
+	if strict {
+		cur = cur.Parent()
+	}
+	for cur != nil {
+		if uint64(cur.TypeID()) == typeID {
+			return cur.ID()
 		}
-		cur = v.Parent(cur)
+		cur = cur.Parent()
 	}
 	return ByIdNull
 }
 
 func (v *LocalTreeView) topmostParentOfType(id, typeID uint64) uint64 {
 	var top uint64 = ByIdNull
-	cur := v.Parent(id)
-	for cur != ByIdNull {
-		if v.ElementType(cur) == uint32(typeID) {
-			top = cur
+	for cur := v.Node(id).Parent(); cur != nil; cur = cur.Parent() {
+		if uint64(cur.TypeID()) == typeID {
+			top = cur.ID()
 		}
-		cur = v.Parent(cur)
 	}
 	return top
 }
 
 func (v *LocalTreeView) treeWalkUp(id, typeID uint64) []uint64 {
 	var out []uint64
-	cur := id
-	for cur != ByIdNull {
-		if v.ElementType(cur) == uint32(typeID) {
-			out = append(out, cur)
+	for cur := v.Node(id); cur != nil; cur = cur.Parent() {
+		if uint64(cur.TypeID()) == typeID {
+			out = append(out, cur.ID())
 		}
-		cur = v.Parent(cur)
 	}
 	if out == nil {
 		out = []uint64{}
@@ -359,175 +334,64 @@ func (v *LocalTreeView) treeWalkUp(id, typeID uint64) []uint64 {
 	return out
 }
 
-func (v *LocalTreeView) deepestFirst(id uint64) uint64 {
-	cur := id
-	for {
-		fc := v.FirstChild(cur)
-		if fc == ByIdNull {
-			return cur
-		}
-		cur = fc
-	}
-}
-
-func (v *LocalTreeView) deepestLast(id uint64) uint64 {
-	cur := id
-	for {
-		lc := v.LastChild(cur)
-		if lc == ByIdNull {
-			return cur
-		}
-		cur = lc
-	}
-}
-
-// isAncestor：strict=true 时自身不算祖先（PsiTreeUtil.isAncestor）。
-func (v *LocalTreeView) isAncestor(ancestor, descendant uint64, strict bool) bool {
-	if !v.Contains(ancestor) || !v.Contains(descendant) {
-		return false
-	}
-	if strict && ancestor == descendant {
-		return false
-	}
-	cur := descendant
-	for cur != ByIdNull {
-		if cur == ancestor {
-			return true
-		}
-		cur = v.Parent(cur)
-	}
-	return false
-}
-
-// depth：descendant 相对 ancestor 的 parent 链深度；非祖先关系返回 -1（编码为 MaxUint64）。
-func (v *LocalTreeView) depth(ancestor, descendant uint64) int64 {
-	cur := descendant
-	var d int64
-	for cur != ByIdNull {
-		if cur == ancestor {
-			return d
-		}
-		cur = v.Parent(cur)
-		d++
-	}
-	return -1
-}
-
-func (v *LocalTreeView) commonAncestor(a, b uint64) uint64 {
-	if !v.Contains(a) || !v.Contains(b) {
-		return ByIdNull
-	}
-	da, db := v.absDepth(a), v.absDepth(b)
-	for da > db {
-		a = v.Parent(a)
-		da--
-	}
-	for db > da {
-		b = v.Parent(b)
-		db--
-	}
-	for a != b && a != ByIdNull && b != ByIdNull {
-		a = v.Parent(a)
-		b = v.Parent(b)
-	}
-	if a == b {
-		return a
-	}
-	return ByIdNull
-}
-
-func (v *LocalTreeView) absDepth(id uint64) int {
-	d := 0
-	for cur := id; cur != ByIdNull && d < 1<<30; cur = v.Parent(cur) {
-		d++
-	}
-	return d
-}
-
 func (v *LocalTreeView) findElementOfClassAtOffset(fileID, offset, typeID uint64, strict bool) uint64 {
 	// Kotlin 把 offset 当绝对偏移在文件里 findElementAt，再沿 parent 找 typeId。
-	start, end := v.TextRange(fileID)
+	file := v.Node(fileID)
+	if file == nil {
+		return ByIdNull
+	}
+	start, end := file.TextRange()
 	abs := offset
 	if offset < uint64(start) || offset >= uint64(end) {
 		abs = uint64(start) + offset
 	}
-	at := v.deepestCovering(v.indexOfID(fileID), abs)
+	at := deepestCovering(file, abs)
 	_ = strict // Kotlin 对 strict 参数在 findElementAt 分支未区分，始终从 at 起
-	cur := at
-	for cur != ByIdNull {
-		if v.ElementType(cur) == uint32(typeID) {
-			return cur
+	for cur := at; cur != nil; cur = cur.Parent() {
+		if uint64(cur.TypeID()) == typeID {
+			return cur.ID()
 		}
-		cur = v.Parent(cur)
 	}
 	return ByIdNull
 }
 
-func (v *LocalTreeView) indexOfID(id uint64) uint64 {
-	if i, ok := v.indexByID[id]; ok {
-		return i
-	}
-	return v.rootIndex
-}
-
 // nextLeaf/prevLeaf：PsiTreeUtil 的前序叶子序列（叶子 = 无子节点）。
-// nextLeaf 从当前节点子树的最右叶子往后找第一个叶子；prevLeaf 反向。
 func (v *LocalTreeView) nextLeaf(id uint64) uint64 {
-	// 取子树最右叶作为起点
-	cur := id
-	for lc := v.LastChild(cur); lc != ByIdNull; lc = v.LastChild(cur) {
-		cur = lc
-	}
-	// 向后：兄弟的最左叶，或祖先链上第一个有右兄的节点
-	for cur != ByIdNull {
-		if ns := v.NextSibling(cur); ns != ByIdNull {
-			return v.deepestFirst(ns)
+	cur := v.Node(id).DeepestLast()
+	for cur != nil {
+		if ns := cur.NextSibling(); ns != nil {
+			return ns.DeepestFirst().ID()
 		}
-		p := v.Parent(cur)
-		if p == ByIdNull {
-			return ByIdNull
-		}
-		cur = p
+		cur = cur.Parent()
 	}
 	return ByIdNull
 }
 
 func (v *LocalTreeView) prevLeaf(id uint64) uint64 {
-	cur := id
-	for fc := v.FirstChild(cur); fc != ByIdNull; fc = v.FirstChild(cur) {
-		cur = fc
-	}
-	for cur != ByIdNull {
-		if ps := v.PrevSibling(cur); ps != ByIdNull {
-			return v.deepestLast(ps)
+	cur := v.Node(id).DeepestFirst()
+	for cur != nil {
+		if ps := cur.PrevSibling(); ps != nil {
+			return ps.DeepestLast().ID()
 		}
-		p := v.Parent(cur)
-		if p == ByIdNull {
-			return ByIdNull
-		}
-		cur = p
+		cur = cur.Parent()
 	}
 	return ByIdNull
 }
 
 func (v *LocalTreeView) collectElements(id uint64) []uint64 {
 	var out []uint64
-	var walk func(uint64)
-	walk = func(idx uint64) {
-		for _, c := range v.children[idx] {
-			out = append(out, c)
-			if ci, ok := v.indexByID[c]; ok {
-				walk(ci)
-			}
+	var walk func(*LocalNode)
+	walk = func(n *LocalNode) {
+		for _, c := range n.Children() {
+			out = append(out, c.ID())
+			walk(c)
 		}
 	}
-	if i, ok := v.indexByID[id]; ok {
-		walk(i)
+	if n := v.Node(id); n != nil {
+		walk(n)
 	}
 	if out == nil {
 		out = []uint64{}
 	}
 	return out
 }
-
-const snapshotInvalid = ^uint64(0)
