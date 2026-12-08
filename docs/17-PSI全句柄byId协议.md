@@ -62,7 +62,10 @@ Go 拿着 id 等价于拿着 PSI 元素的引用。因此功能与原生 PSI 完
 
 > 传输方向说明：现有 `ShmCommandChannel` 是 Java 写请求/Go 写响应（Java 为 client）。
 > byId 场景相反（Go 调 Java 的 PSI 方法），SPSC 单生产者单消费者，需要另一对反向环。
-> 本 PoC 先把"纯整数负载 + byId 门面"验证到位，反向环挂接作为下一步工程项。
+> **反向环已打通（2026-12-08 续）**：新增 `CreateArenaWithById` 建反向 SPSC 环
+> （Go→Java 请求 / Java→Go 响应，纯整数帧），Go 客户端 `ByIdClient`、Java 服务端
+> `ByIdCommandServer` 均已实现。**真实跨进程验证 3/3 通过**（`run_byid_cross.sh`）：
+> Go 发 `getParentById(4)`/`resolveById(4)`/`getChildrenById(0)`，Java 回应 `[6]`/`[6]`/`[1,6,11]`。
 
 ## 6. 实测（2026-12-08）
 
@@ -90,9 +93,26 @@ Go 纯整数线协议（go test ./semantic）：
 本 `docs/17` 是用户重新锁定后的路线：**Java 建原生 PSI 树 + PSI 方法 byId 化 + Go 只传 id**。
 两条路线都满足"功能与 PSI 一致"，但树的所有权与 id 语义不同；当前分支以**本方案为准**。
 
-## 8. 下一步工程项
+## 8. 已完成（2026-12-08 续：反向环桥接）
 
-1. 反向 SPSC 环（Go 写请求 / Java 写响应），接 `ByIdOp` 线协议。
-2. `PsiByIdService` 从测试代码提升为插件运行时服务（`dev.remotepsi.psi` 包）。
-3. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前用前序序号，需与 emitter 输出对齐）。
-4. 覆盖完整 PSI 方法集（rename/folding/hover/completion 的 byId 版）。
+1. ✅ 反向 SPSC 环：`CreateArenaWithById` 在 GlobalHeader reserved 区（112+）加
+   `byIdReq/Resp` 偏移，Go 写请求 / Java 写响应，纯整数帧，旧 reader 零回归。
+2. ✅ Go 客户端 `semantic.ByIdClient`（`Call/CallParent/CallResolve/CallChildren`），
+   复用 `byid_protocol.go` 的纯整数编解码。
+3. ✅ Java 服务端 `dev.remotepsi.psi.ByIdCommandServer`，`ByIdExecutor` 接口注入
+   （getXxxById 全 id 签名），`pollOnce()` / `start()` 两种驱动。
+4. ✅ 真跨进程验证 `intellij-adapter/run_byid_cross.sh`：Java server + Go client 连同一 arena，
+   3/3 通过，全程只有 uint64 id 过环。
+5. ✅ 全量 Go 测试无回归（`go test ./...`）。
+
+## 9. 剩余工程项
+
+1. `ByIdCommandServer` 的 executor 从探针假表换成真实 `PsiByIdService`
+   （需在 IDEA 读锁内调用，并把该类从 test 提升到 main）。
+2. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前跨进程探针用约定 id，
+   真实场景需与 emitter 输出 / PsiHandleRegistry 前序 id 对齐）。
+3. 语义归属：按用户诉求"语言服务全在 Go/Rust"，Go 侧的 resolve/rename/completion
+   应读树自算（用 `getTextById`/`getChildrenById`/`getNameById`），Java 侧零语义代码；
+   `resolveById`/`getReferencesById` 这类 Java 语义命令仅作为可选 fallback。
+4. 批量命令（一次请求带多个 op）摊薄跨进程次数。
+5. 覆盖完整 PSI 方法集（rename/folding/hover/completion 的 byId 版）。

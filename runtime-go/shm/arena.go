@@ -78,16 +78,24 @@ const (
 	offCmdCapacity     = 88
 	offRespOffset      = 96
 	offRespCapacity    = 104
+	// ---- 反向环（Go→Java 请求 / Java→Go 响应，纯整数 byId 帧）----
+	// 放在 reserved 区，旧的 Java/Go reader 不读这些字段，零回归。
+	offByIdReqOffset    = 112
+	offByIdReqCapacity  = 120
+	offByIdRespOffset   = 128
+	offByIdRespCapacity = 136
 )
 
 type Writer struct {
-	path      string
-	f         *os.File
-	data      []byte // 整个 arena 的映射
-	slotCap   uint64 // 单 slot 可容纳的最大 snapshot 字节数 = slotStride - SlotHeaderSize
-	nextEpoch uint64
-	cmdRing   *Ring // 可选：Java→Go 请求环
-	respRing  *Ring // 可选：Go→Java 结果环
+	path        string
+	f           *os.File
+	data        []byte // 整个 arena 的映射
+	slotCap     uint64 // 单 slot 可容纳的最大 snapshot 字节数 = slotStride - SlotHeaderSize
+	nextEpoch   uint64
+	cmdRing     *Ring // 可选：Java→Go 请求环（line-JSON 文档命令）
+	respRing    *Ring // 可选：Go→Java 结果环
+	byIdReqRing  *Ring // 可选：Go→Java byId 请求环（纯整数帧）
+	byIdRespRing *Ring // 可选：Java→Go byId 结果环（纯整数帧）
 }
 
 // nextPow2 返回 >= v 的最小 2 的幂（命令环 data 容量必须 2 的幂，Ring 用掩码取模）。
@@ -185,6 +193,89 @@ func CreateArenaWithCommands(path string, slotCount int, maxSnapshotBytes int, c
 	return &Writer{path: path, f: f, data: data, slotCap: stride - SlotHeaderSize,
 		cmdRing: cmdRing, respRing: respRing}, nil
 }
+
+// CreateArenaWithById 创建带「反向 byId 环」的 arena：
+//   - 现有文档环 cmdOffset/respOffset（Java→Go 请求 / Go→Java 响应，line-JSON）
+//   - 新增反向环 byIdReq/resp（Go→Java 请求 / Java→Go 响应，纯整数 uint64 帧）
+//
+// 后者服务于「Java 建原生 PSI 树 + Go 通过 getXxxById 操作同一棵树」：
+// Go 写纯整数 (op,argc,args...) → Java 查 PsiHandleRegistry 执行 → 写回 id[]。
+// 新增字段写在 GlobalHeader reserved 区（112+），旧 reader 不读，零回归。
+func CreateArenaWithById(path string, slotCount int, maxSnapshotBytes int, cmdCapacity int) (*Writer, error) {
+	if slotCount <= 0 || maxSnapshotBytes <= 0 || cmdCapacity <= 0 {
+		return nil, fmt.Errorf("invalid arena params: slots=%d max=%d cap=%d", slotCount, maxSnapshotBytes, cmdCapacity)
+	}
+	page := uint64(os.Getpagesize())
+	stride := (uint64(maxSnapshotBytes) + SlotHeaderSize + page - 1) / page * page
+	dataOff := uint64(GlobalHeaderSize)
+	cap := nextPow2(uint64(cmdCapacity))
+	if cap < FrameHeaderSize+64 {
+		cap = nextPow2(FrameHeaderSize + 64)
+	}
+	cmdOff := dataOff + uint64(slotCount)*stride
+	respOff := cmdOff + FrameHeaderSize + cap
+	byIdReqOff := respOff + FrameHeaderSize + cap
+	byIdRespOff := byIdReqOff + FrameHeaderSize + cap
+	arenaSize := byIdRespOff + FrameHeaderSize + cap
+	if arenaSize > maxMapped {
+		return nil, fmt.Errorf("arena too large: %d", arenaSize)
+	}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Truncate(int64(arenaSize)); err != nil {
+		f.Close()
+		return nil, err
+	}
+	data, err := syscall.Mmap(int(f.Fd()), 0, int(arenaSize), syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	if err != nil {
+		f.Close()
+		return nil, fmt.Errorf("mmap arena: %w", err)
+	}
+	putU64(data, offMagic, Magic)
+	putU64(data, offProtocolVersion, ProtocolVersion)
+	putU64(data, offArenaSize, arenaSize)
+	putU64(data, offSlotCount, uint64(slotCount))
+	putU64(data, offSlotStride, stride)
+	putU64(data, offDataOffset, dataOff)
+	putU64(data, offActiveSlot, NoSlot)
+	putU64(data, offPublishEpoch, 0)
+	putU64(data, offServerPid, uint64(os.Getpid()))
+	putU64(data, offHeartbeat, nowMs())
+	// 文档环（Java→Go）
+	putU64(data, offCmdOffset, cmdOff)
+	putU64(data, offCmdCapacity, cap)
+	putU64(data, offRespOffset, respOff)
+	putU64(data, offRespCapacity, cap)
+	// 反向 byId 环（Go→Java）
+	putU64(data, offByIdReqOffset, byIdReqOff)
+	putU64(data, offByIdReqCapacity, cap)
+	putU64(data, offByIdRespOffset, byIdRespOff)
+	putU64(data, offByIdRespCapacity, cap)
+	for _, o := range []uint64{cmdOff, respOff, byIdReqOff, byIdRespOff} {
+		putU64(data, int(o), 0)
+		putU64(data, int(o)+8, 0)
+	}
+	if err := msync(data); err != nil {
+		syscall.Munmap(data)
+		f.Close()
+		return nil, err
+	}
+	return &Writer{
+		path: path, f: f, data: data, slotCap: stride - SlotHeaderSize,
+		cmdRing:      newRing(data, int(cmdOff), cap),
+		respRing:     newRing(data, int(respOff), cap),
+		byIdReqRing:  newRing(data, int(byIdReqOff), cap),
+		byIdRespRing: newRing(data, int(byIdRespOff), cap),
+	}, nil
+}
+
+// ByIdRequestRing 返回反向 byId 请求环（Go 写 / Java 读）；未启用返回 nil。
+func (w *Writer) ByIdRequestRing() *Ring { return w.byIdReqRing }
+
+// ByIdResponseRing 返回反向 byId 结果环（Java 写 / Go 读）；未启用返回 nil。
+func (w *Writer) ByIdResponseRing() *Ring { return w.byIdRespRing }
 
 // CommandsEnabled 返回本 arena 是否启用了命令环。
 func (w *Writer) CommandsEnabled() bool { return w.cmdRing != nil }
