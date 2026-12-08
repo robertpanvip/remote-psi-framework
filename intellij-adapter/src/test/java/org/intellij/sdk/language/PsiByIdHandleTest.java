@@ -92,7 +92,7 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
     public void testNavigationById() throws Exception {
         load();
         long root = 0L;
-        long[] kids = svc.children(root);
+        long[] kids = svc.getChildrenById(root);
         assertTrue("root has children", kids.length > 0);
         PsiElement rootElem = reg.get(root);
         com.intellij.lang.ASTNode rootAst = rootElem.getNode();
@@ -100,13 +100,13 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
         for (com.intellij.lang.ASTNode c = rootAst.getFirstChildNode(); c != null; c = c.getTreeNext()) astChildCount++;
         assertEquals("children count matches AST", astChildCount, kids.length);
         for (long kid : kids) {
-            assertEquals("parent(child) == root by id", root, svc.parent(kid));
+            assertEquals("parent(child) == root by id", root, svc.getParentById(kid));
         }
-        assertEquals("firstChild by id", reg.idOf(rootAst.getFirstChildNode().getPsi()), svc.firstChild(root));
-        assertEquals("lastChild by id", reg.idOf(rootAst.getLastChildNode().getPsi()), svc.lastChild(root));
+        assertEquals("firstChild by id", reg.idOf(rootAst.getFirstChildNode().getPsi()), svc.getFirstChildById(root));
+        assertEquals("lastChild by id", reg.idOf(rootAst.getLastChildNode().getPsi()), svc.getLastChildById(root));
         if (kids.length >= 2) {
-            assertEquals("nextSibling by id", kids[1], svc.nextSibling(kids[0]));
-            assertEquals("prevSibling by id", kids[0], svc.prevSibling(kids[1]));
+            assertEquals("nextSibling by id", kids[1], svc.getNextSiblingById(kids[0]));
+            assertEquals("prevSibling by id", kids[0], svc.getPrevSiblingById(kids[1]));
         }
         System.out.println("[BYID] OK navigation: children=" + kids.length);
     }
@@ -116,7 +116,7 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
         load();
         long vBar = idOfText("bar");
         assertNotEquals("VALUE bar has id", PsiHandleRegistry.NULL_ID, vBar);
-        long decl = svc.resolve(vBar);
+        long decl = svc.resolveById(vBar);
         assertNotEquals("resolve returns a handle", PsiHandleRegistry.NULL_ID, decl);
         // 直接 PSI 调用对拍
         PsiElement direct = null;
@@ -125,7 +125,7 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
         }
         assertNotNull("direct resolve non-null", direct);
         assertSame("byId resolve == direct resolve", direct, reg.get(decl));
-        assertEquals("resolved handle is PROPERTY bar", "bar", svc.name(decl));
+        assertEquals("resolved handle is PROPERTY bar", "bar", svc.getNameById(decl));
         System.out.println("[BYID] OK resolve: VALUE#id=" + vBar + " -> PROPERTY#id=" + decl);
     }
 
@@ -134,11 +134,11 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
         load();
         long decl = propId("bar");
         assertNotEquals("PROPERTY bar has id", PsiHandleRegistry.NULL_ID, decl);
-        long[] refs = svc.references(decl);
+        long[] refs = svc.getReferencesById(decl);
         assertTrue("bar has references", refs.length > 0);
         for (long r : refs) {
-            assertEquals("each ref resolves back to decl by id", decl, svc.resolve(r));
-            assertEquals("ref element is VALUE", "VALUE", normType(svc.type(r)));
+            assertEquals("each ref resolves back to decl by id", decl, svc.resolveById(r));
+            assertEquals("ref element is VALUE", "VALUE", normType(svc.getElementTypeById(r)));
         }
         System.out.println("[BYID] OK references: PROPERTY#id=" + decl + " refs=" + refs.length);
     }
@@ -147,7 +147,7 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
     public void testFindChildrenOfTypeById() throws Exception {
         load();
         String cls = SimplePropertyElement.class.getName();
-        long[] found = svc.findChildrenOfType(0L, cls);
+        long[] found = svc.findChildrenOfTypeById(0L, cls);
         assertEquals("3 PROPERTY handles", 3, found.length);
         for (long id : found) {
             assertEquals("handle maps to SimplePropertyElement",
@@ -162,12 +162,12 @@ public class PsiByIdHandleTest extends BasePlatformTestCase {
         // Go 侧只知道文本 "bar" 的 offset（来自本地 Snapshot），此处简化为按文本取 id。
         // 从拿到 id 起，后续全部是 id -> id，没有任何 PsiElement 穿越边界。
         long valueId = idOfText("bar");
-        long declId = svc.resolve(valueId);             // goto declaration: id -> id
-        long[] usageIds = svc.references(declId);       // find usages: id -> id[]
+        long declId = svc.resolveById(valueId);             // goto declaration: id -> id
+        long[] usageIds = svc.getReferencesById(declId);       // find usages: id -> id[]
         assertNotEquals(PsiHandleRegistry.NULL_ID, declId);
-        assertEquals(usageIds.length, svc.references(declId).length);
+        assertEquals(usageIds.length, svc.getReferencesById(declId).length);
         // range 是标量坐标（不是 PSI 元素），Go 本地 Snapshot 已有；这里仅验证可用。
-        int[] r = svc.range(declId);
+        int[] r = svc.getTextRangeById(declId);
         assertTrue("range valid", r[0] >= 0 && r[1] > r[0]);
         System.out.println("[BYID] OK go-facing: value#" + valueId + " -> decl#" + declId
                 + " -> usages=" + usageIds.length + " range=[" + r[0] + "," + r[1] + "]");

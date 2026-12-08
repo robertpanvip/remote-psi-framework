@@ -24,18 +24,19 @@ import (
 // ByIdOp 是 byId 化的 PSI 方法操作码，一一对应 Java PsiByIdService 的方法。
 type ByIdOp uint32
 
+// 操作码命名与 Java PsiByIdService 的 getXxxById 方法一一对应。
 const (
-	OpParent             ByIdOp = 1  // parent(id) -> id
-	OpChildren           ByIdOp = 2  // children(id) -> id[]
-	OpFirstChild         ByIdOp = 3
-	OpLastChild          ByIdOp = 4
-	OpNextSibling        ByIdOp = 5
-	OpPrevSibling        ByIdOp = 6
-	OpContainingFile     ByIdOp = 7
-	OpFindChildrenOfType ByIdOp = 8  // findChildrenOfType(id, typeId) -> id[]
-	OpResolve            ByIdOp = 9  // resolve(id) -> id
-	OpReferences         ByIdOp = 10 // references(id) -> id[]
-	OpIsReferenceTo      ByIdOp = 11 // isReferenceTo(id, targetId) -> bool (status)
+	OpGetParentById             ByIdOp = 1  // getParentById(id) -> id
+	OpGetChildrenById           ByIdOp = 2  // getChildrenById(id) -> id[]
+	OpGetFirstChildById         ByIdOp = 3
+	OpGetLastChildById          ByIdOp = 4
+	OpGetNextSiblingById        ByIdOp = 5
+	OpGetPrevSiblingById        ByIdOp = 6
+	OpGetContainingFileById     ByIdOp = 7
+	OpFindChildrenOfTypeById    ByIdOp = 8  // findChildrenOfTypeById(id, typeId) -> id[]
+	OpResolveById               ByIdOp = 9  // resolveById(id) -> id
+	OpGetReferencesById         ByIdOp = 10 // getReferencesById(id) -> id[]
+	OpIsReferenceToById         ByIdOp = 11 // isReferenceToById(id, targetId) -> bool (status)
 )
 
 // ByIdNull 是空句柄，与 Java PsiHandleRegistry.NULL_ID 一致。

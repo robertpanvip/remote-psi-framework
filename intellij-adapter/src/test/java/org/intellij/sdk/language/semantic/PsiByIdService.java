@@ -1,19 +1,13 @@
 // 研究分支 research/pk-builder-native-ast：全句柄 byId 协议 —— PSI 方法门面。
 //
 // 用户要求：把 PSI 的方法全部改成 byId，Go 只传 id、只得到 id。
-// 本类把原生 PSI 的导航/语义方法全部改造成「参数是 id，返回值里的 PSI 元素也是 id」：
+// 命名严格对齐 PSI 原生方法：原名 + ById 后缀，例如
+//   getParent() -> getParentById(id)      getNextSibling() -> getNextSiblingById(id)
+//   resolve()   -> resolveById(id)        getReferences()  -> getReferencesById(id)
+// 参数是 id，返回值里的 PSI 元素也是 id，没有 PsiElement 逃逸到 Go。
 //
-//   parent(id) -> id             对应 PsiElement.getParent()
-//   children(id) -> id[]         对应 PsiElement.getChildren()
-//   firstChild/lastChild/...    对应 PsiElement.getFirstChild() 等
-//   resolve(id) -> id            对应 PsiReference.resolve()
-//   references(id) -> id[]       对应 FindUsages（所有 resolve 到 id 的引用元素）
-//   findChildrenOfType(id,type)  对应 PsiTreeUtil.findChildrenOfType
-//   containingFile(id) -> id     对应 PsiElement.getContainingFile()
-//
-// 关键：所有「返回 PSI 元素」的位置都是 long id，没有 PsiElement 逃逸到 Go。
 // range/type/name 这类标量不属于「PSI 元素」，Go 本地 Snapshot 的 NodeRecord 已携带，
-// 这里提供仅用于对拍验证（见 PsiByIdHandleTest）。
+// 这里提供 getXxxById 仅用于对拍验证（见 PsiByIdHandleTest）。
 package org.intellij.sdk.language.semantic;
 
 import com.intellij.lang.ASTNode;
@@ -24,7 +18,6 @@ import com.intellij.psi.PsiReference;
 import com.intellij.psi.util.PsiTreeUtil;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 public final class PsiByIdService {
@@ -38,15 +31,15 @@ public final class PsiByIdService {
 
     // ── 导航方法：返回 PSI 元素的地方一律返回 id ──────────────────────────────
 
-    /** PsiElement.getParent() 的 byId 版（走 AST 树父节点）。 */
-    public long parent(long id) {
+    /** PsiElement.getParent() -> getParentById(id)。 */
+    public long getParentById(long id) {
         ASTNode node = astOf(id);
         ASTNode p = node == null ? null : node.getTreeParent();
         return p == null ? PsiHandleRegistry.NULL_ID : reg.idOf(p.getPsi());
     }
 
-    /** PsiElement.getChildren() 的 byId 版（走 AST，完整含叶子 token）。 */
-    public long[] children(long id) {
+    /** PsiElement.getChildren() -> getChildrenById(id)（走 AST，完整含叶子 token）。 */
+    public long[] getChildrenById(long id) {
         ASTNode node = astOf(id);
         if (node == null) return new long[0];
         List<Long> out = new ArrayList<>();
@@ -59,42 +52,42 @@ public final class PsiByIdService {
         return arr;
     }
 
-    public long firstChild(long id) {
+    /** PsiElement.getFirstChild() -> getFirstChildById(id)。 */
+    public long getFirstChildById(long id) {
         ASTNode node = astOf(id);
         ASTNode c = node == null ? null : node.getFirstChildNode();
         return c == null ? PsiHandleRegistry.NULL_ID : reg.idOf(c.getPsi());
     }
 
-    public long lastChild(long id) {
+    /** PsiElement.getLastChild() -> getLastChildById(id)。 */
+    public long getLastChildById(long id) {
         ASTNode node = astOf(id);
         ASTNode c = node == null ? null : node.getLastChildNode();
         return c == null ? PsiHandleRegistry.NULL_ID : reg.idOf(c.getPsi());
     }
 
-    public long nextSibling(long id) {
+    /** PsiElement.getNextSibling() -> getNextSiblingById(id)。 */
+    public long getNextSiblingById(long id) {
         ASTNode node = astOf(id);
         ASTNode s = node == null ? null : node.getTreeNext();
         return s == null ? PsiHandleRegistry.NULL_ID : reg.idOf(s.getPsi());
     }
 
-    public long prevSibling(long id) {
+    /** PsiElement.getPrevSibling() -> getPrevSiblingById(id)。 */
+    public long getPrevSiblingById(long id) {
         ASTNode node = astOf(id);
         ASTNode s = node == null ? null : node.getTreePrev();
         return s == null ? PsiHandleRegistry.NULL_ID : reg.idOf(s.getPsi());
     }
 
-    private ASTNode astOf(long id) {
-        return reg.node(id);
-    }
-
-    /** PsiElement.getContainingFile() 的 byId 版。 */
-    public long containingFile(long id) {
+    /** PsiElement.getContainingFile() -> getContainingFileById(id)。 */
+    public long getContainingFileById(long id) {
         PsiElement e = reg.get(id);
         return e == null ? PsiHandleRegistry.NULL_ID : reg.idOf(e.getContainingFile());
     }
 
-    /** PsiTreeUtil.findChildrenOfType(root, Class) 的 byId 版。typeName 用简单类名。 */
-    public long[] findChildrenOfType(long id, String typeName) {
+    /** PsiTreeUtil.findChildrenOfType(root, Class) -> findChildrenOfTypeById(id, typeName)。 */
+    public long[] findChildrenOfTypeById(long id, String typeName) {
         PsiElement e = reg.get(id);
         if (e == null) return new long[0];
         Class<?> clazz;
@@ -111,6 +104,10 @@ public final class PsiByIdService {
         return out;
     }
 
+    private ASTNode astOf(long id) {
+        return reg.node(id);
+    }
+
     // ── 语义方法：PSI 插件功能的核心，全部 id 化 ───────────────────────────────
 
     /**
@@ -124,8 +121,8 @@ public final class PsiByIdService {
         return SemanticUtil.referencesFor(e);
     }
 
-    /** PsiReference.resolve() 的 byId 版：引用元素 id → 声明元素 id。 */
-    public long resolve(long id) {
+    /** PsiReference.resolve() -> resolveById(id)：引用元素 id → 声明元素 id。 */
+    public long resolveById(long id) {
         PsiElement e = reg.get(id);
         if (e == null) return PsiHandleRegistry.NULL_ID;
         for (PsiReference ref : refsOf(e)) {
@@ -135,8 +132,8 @@ public final class PsiByIdService {
         return PsiHandleRegistry.NULL_ID;
     }
 
-    /** FindUsages 的 byId 版：声明 id → 所有引用它的元素 id。 */
-    public long[] references(long id) {
+    /** FindUsages / getReferences() -> getReferencesById(id)：声明 id → 引用元素 id[]。 */
+    public long[] getReferencesById(long id) {
         PsiElement target = reg.get(id);
         if (target == null) return new long[0];
         List<Long> out = new ArrayList<>();
@@ -154,9 +151,9 @@ public final class PsiByIdService {
         return arr;
     }
 
-    /** 该 id 对应的元素是否解析到另一 id（PsiReference.isReferenceTo 的 byId 版）。 */
-    public boolean isReferenceTo(long id, long targetId) {
-        return resolve(id) == targetId && id != PsiHandleRegistry.NULL_ID;
+    /** PsiReference.isReferenceTo() -> isReferenceToById(id, targetId)。 */
+    public boolean isReferenceToById(long id, long targetId) {
+        return resolveById(id) == targetId && id != PsiHandleRegistry.NULL_ID;
     }
 
     private List<PsiElement> allElements() {
@@ -170,25 +167,29 @@ public final class PsiByIdService {
 
     // ── 标量辅助：不是 PSI 元素，Go 本地 Snapshot 已携带，仅用于对照断言 ───────
 
-    public int[] range(long id) {
+    /** PsiElement.getTextRange() -> getTextRangeById(id)。 */
+    public int[] getTextRangeById(long id) {
         PsiElement e = reg.get(id);
         if (e == null) return new int[]{-1, -1};
         TextRange r = e.getTextRange();
         return new int[]{r.getStartOffset(), r.getEndOffset()};
     }
 
-    public String type(long id) {
+    /** ASTNode.getElementType() -> getElementTypeById(id)。 */
+    public String getElementTypeById(long id) {
         ASTNode node = reg.node(id);
         return node == null ? "" : String.valueOf(node.getElementType());
     }
 
-    public String name(long id) {
+    /** PsiNamedElement.getName() -> getNameById(id)。 */
+    public String getNameById(long id) {
         PsiElement e = reg.get(id);
         if (e instanceof PsiNamedElement) return ((PsiNamedElement) e).getName();
         return null;
     }
 
-    public String text(long id) {
+    /** PsiElement.getText() -> getTextById(id)。 */
+    public String getTextById(long id) {
         PsiElement e = reg.get(id);
         return e == null ? "" : e.getText();
     }

@@ -36,19 +36,23 @@ Go 拿着 id 等价于拿着 PSI 元素的引用。因此功能与原生 PSI 完
 
 ## 4. byId 方法映射表（PSI 方法 → byId 门面）
 
-| PSI 原生方法 | byId 签名 | 实现 |
-|---|---|---|
-| `PsiElement.getParent()` | `parent(id) → id` | `PsiByIdService.parent` |
-| `PsiElement.getChildren()` | `children(id) → id[]` | `PsiByIdService.children` |
-| `getFirstChild()/getLastChild()` | `firstChild/lastChild(id) → id` | 同上 |
-| `getNextSibling()/getPrevSibling()` | `nextSibling/prevSibling(id) → id` | 同上 |
-| `getContainingFile()` | `containingFile(id) → id` | 同上 |
-| `PsiTreeUtil.findChildrenOfType` | `findChildrenOfType(id, typeName) → id[]` | 同上 |
-| `PsiReference.resolve()` | `resolve(id) → id` | 引用元素 id → 声明元素 id |
-| FindUsages | `references(id) → id[]` | 声明 id → 引用元素 id[] |
-| `PsiReference.isReferenceTo` | `isReferenceTo(id, targetId) → bool` | 布尔用 status 编码 |
+命名严格对齐 PSI 原生方法：**原名 + `ById` 后缀**（用户 2026-12-08 确认，如
+`getParentById`、`getNextSiblingById`）。
 
-> 标量辅助 `range/type/name/text(id)` 仅用于对拍验证；生产路径里 Go 从 Snapshot 读。
+| PSI 原生方法 | byId 方法（原名+ById） | 返回 |
+|---|---|---|
+| `PsiElement.getParent()` | `getParentById(id)` | `id` |
+| `PsiElement.getChildren()` | `getChildrenById(id)` | `id[]` |
+| `getFirstChild()/getLastChild()` | `getFirstChildById/getLastChildById(id)` | `id` |
+| `getNextSibling()/getPrevSibling()` | `getNextSiblingById/getPrevSiblingById(id)` | `id` |
+| `getContainingFile()` | `getContainingFileById(id)` | `id` |
+| `PsiTreeUtil.findChildrenOfType` | `findChildrenOfTypeById(id, typeName)` | `id[]` |
+| `PsiReference.resolve()` | `resolveById(id)` | `id`（引用元素→声明元素） |
+| `getReferences()` / FindUsages | `getReferencesById(id)` | `id[]`（声明→引用元素） |
+| `PsiReference.isReferenceTo()` | `isReferenceToById(id, targetId)` | `bool`（status 编码） |
+
+> 标量辅助 `getTextRangeById/getElementTypeById/getNameById/getTextById` 仅用于对拍验证，
+> 生产路径里 Go 从 Snapshot 读。Go 操作码同步命名为 `OpGetParentById`、`OpResolveById` 等。
 
 ## 5. 纯整数线协议（`runtime-go/semantic/byid_protocol.go`）
 

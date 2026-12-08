@@ -10,12 +10,12 @@ func TestByIdRequestRoundTrip(t *testing.T) {
 		op   ByIdOp
 		args []uint64
 	}{
-		{OpParent, []uint64{4}},
-		{OpChildren, []uint64{0}},
-		{OpResolve, []uint64{4}},
-		{OpIsReferenceTo, []uint64{4, 6}},
-		{OpFindChildrenOfType, []uint64{0, 42}},
-		{OpReferences, nil},
+		{OpGetParentById, []uint64{4}},
+		{OpGetChildrenById, []uint64{0}},
+		{OpResolveById, []uint64{4}},
+		{OpIsReferenceToById, []uint64{4, 6}},
+		{OpFindChildrenOfTypeById, []uint64{0, 42}},
+		{OpGetReferencesById, nil},
 	}
 	for _, c := range cases {
 		wire := EncodeByIdRequest(c.op, c.args)
@@ -59,7 +59,7 @@ func TestByIdResponseRoundTrip(t *testing.T) {
 
 // TestByIdWireIsPureIntegers 验证协议里没有任何字符串/浮点——每条消息都是 8 字节对齐的整数。
 func TestByIdWireIsPureIntegers(t *testing.T) {
-	wire := EncodeByIdRequest(OpResolve, []uint64{4})
+	wire := EncodeByIdRequest(OpResolveById, []uint64{4})
 	if len(wire)%8 != 0 {
 		t.Fatalf("request wire not 8-byte aligned: %d", len(wire))
 	}
@@ -86,23 +86,23 @@ func TestGoFacingByIdOnly(t *testing.T) {
 			t.Fatalf("bad request: %v", err)
 		}
 		switch gotOp {
-		case OpResolve:
+		case OpResolveById:
 			if target, ok := resolveTable[gotArgs[0]]; ok {
 				return 0, []uint64{target}
 			}
 			return 0, []uint64{ByIdNull}
-		case OpReferences:
+		case OpGetReferencesById:
 			return 0, referencesTable[gotArgs[0]]
 		}
 		return 1, nil
 	}
 
 	// Go 只知道 VALUE 的 id=4（来自本地 Snapshot 的 nodeId）。
-	_, resolved := call(OpResolve, []uint64{4})
+	_, resolved := call(OpResolveById, []uint64{4})
 	if len(resolved) != 1 || resolved[0] != 6 {
 		t.Fatalf("resolve(4): want [6] got %v", resolved)
 	}
-	_, usages := call(OpReferences, resolved)
+	_, usages := call(OpGetReferencesById, resolved)
 	if len(usages) != 1 || usages[0] != 4 {
 		t.Fatalf("references(6): want [4] got %v", usages)
 	}
