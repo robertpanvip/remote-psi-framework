@@ -34,7 +34,8 @@ echo "batch cases=$(grep -c '^BEGIN' /tmp/poc-batch-protocol.txt)"
 echo "===== 2. compile PoC ====="
 "$JDK/bin/javac" -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
   "$HERE"/src/test/java/org/intellij/sdk/language/*.java \
-  "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java 2>&1 | head -30 || exit 1
+  "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java \
+  "$HERE"/src/test/java/org/intellij/sdk/language/semantic/*.java 2>&1 | head -40 || exit 1
 
 echo "===== 3. run PoC on IDEA 2026.2 ====="
 cd "$ART"
