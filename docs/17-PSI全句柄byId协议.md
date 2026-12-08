@@ -381,3 +381,24 @@ children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路
 
 **测试**：新增 `local_node_test.go`（`TestLocalNodeObjectTree` / `TestLocalNodeNilSafety`）
 验证对象指针与门面结果一致、nil 安全；全量 Go 测试 + vet 全绿。
+
+## 15. 语义查询本地化 + 写操作 RPC/换代（2026-12-08）
+
+用户："语义查询改成 Go 结构体加 referenceById / 直接给 referenceId + 全局 getReferenceById；写操作改成 RPC + 换代。"三项决策均按推荐方案落地。
+
+**① 对象树接入符号表**：
+- `LocalTreeView.BindSymbols(Table)` 绑定这份 Snapshot 的 Go 权威符号表（来自 `tree.Parse` → `Build`，nodeId 与 Snapshot 同源，已核对生产链路一致）。
+- `LocalNode` 新增 `ReferenceID()`（引用→定义）、`ReferenceIDs()`（定义→引用列表）、`IsReferenceTo()`；view 新增全局 `getReferenceById/getReferencesById`。底层是 `Table.Resolve/FindUsages`。
+- 数据来源复用 Go 符号表，**不改 Snapshot ABI**。玩具语言按名字解析与 IDEA `PsiReference.resolve` 在真实 PSI 上会分叉，当前验证项目等价。
+
+**② 语义 op 本地短路 + Kotlin fallback**：
+- 新增 `SemanticCapable(op)`（op 9/10/11/16），与 `LocalCapable` 分离——`LocalCapable` 语义不变，`TestSemanticOpsStillCrossProcess` 仍通过。
+- `ByIdClient.Call/CallBatch`：结构 op 恒本地；语义 op 仅在 `view.HasSymbols()` 时走 `localSemanticCall`，否则**回退跨进程问 Kotlin**（保留对照与兼容）。
+- 基准：本地 resolve 全局 13.96ns / 对象级 9.48ns（零 IPC）vs 跨进程 ~1.9ms。
+
+**③ 写操作 RPC + 换代**（`write_rpc.go`）：
+- `WriteRpcClient` 契约（`Rename`/`ApplyEdits`）与 byId 读环**完全分离**——字符串/编辑不进纯整数协议。
+- `LocalWriteRpcClient` 用符号表产出 TextEdit（定义+引用），NOOP 实现保证零阻塞占位。
+- `SnapshotRenewer.Install/ApplyWrite` 把 View/Table/ProjectIndex 作为一代整体原子替换（`atomic.Pointer`），陈旧 `SnapshotID` 写请求被拒，杜绝"新树+旧符号"撕裂。
+
+**测试**：新增 `semantic_local_test.go`（对象级引用导航 / 语义本地短路 == 跨进程 / 未绑回退 / 写换代与陈旧拒绝）；全量 Go 测试 + vet 全绿。docs/21 账本同步标注 4 个语义 op 可本地。

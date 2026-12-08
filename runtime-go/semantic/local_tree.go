@@ -16,6 +16,7 @@ package semantic
 
 import (
 	"fmt"
+	"sync/atomic"
 
 	"remote-psi/runtime-go/snapshot"
 )
@@ -168,6 +169,32 @@ func (n *LocalNode) DeepestLast() *LocalNode {
 	return n
 }
 
+// ── 语义导航：引用 → 定义（基于绑定的 Go 符号表，零 IPC）───────────────
+
+// ReferenceID 返回本节点（若为引用）解析到的定义节点 nodeId；
+// 未绑定符号表 / 非引用 / 无匹配时返回 ByIdNull。等价于 PsiReference.resolve()。
+func (n *LocalNode) ReferenceID() uint64 {
+	if n == nil || n.view == nil {
+		return ByIdNull
+	}
+	return n.view.getReferenceById(n.id)
+}
+
+// ReferenceIDs 返回引用本节点（若为定义）的所有引用节点 nodeId；
+// 未绑定符号表 / 非定义时返回空切片。等价于 getReferencesById()。
+func (n *LocalNode) ReferenceIDs() []uint64 {
+	if n == nil || n.view == nil {
+		return nil
+	}
+	return n.view.getReferencesById(n.id)
+}
+
+// IsReferenceTo 判断本节点是否解析到 targetId（对齐 PsiElement.isReferenceTo）。
+func (n *LocalNode) IsReferenceTo(targetID uint64) bool {
+	res := n.ReferenceID()
+	return res != ByIdNull && res == targetID
+}
+
 // ── LocalTreeView：对象树的根容器 + byId 兼容门面 ──────────────────────
 
 // LocalTreeView 是一份 Snapshot 在 Go 进程内的只读对象树。
@@ -179,6 +206,12 @@ type LocalTreeView struct {
 	root       *LocalNode
 	sourceText []byte
 	snapshotID uint64
+
+	// symbols 是这份 Snapshot 对应的 Go 权威符号表（由语义 server 构建）。
+	// 绑定后语义查询（resolve/references/isReferenceTo）可在本地对象树回答，
+	// 不再跨进程问 Kotlin。未绑定时 ByIdClient 自动回退跨进程。atomic.Pointer
+	// 让绑定/换代与结构视图整体一致。
+	symbols atomic.Pointer[Table]
 }
 
 // NewLocalTreeView 从一份 Snapshot 字节构造本地对象树。
@@ -285,6 +318,49 @@ func (v *LocalTreeView) Root() *LocalNode { return v.root }
 
 // Contains 判断 nodeId 是否在视图中。
 func (v *LocalTreeView) Contains(id uint64) bool { _, ok := v.nodeByID[id]; return ok }
+
+// ── 符号表绑定 + 全局语义查询 ──────────────────────────────────────────
+
+// BindSymbols 绑定这份 Snapshot 对应的 Go 符号表，开启语义查询本地化。
+// 传 nil 解绑（语义 op 回退跨进程问 Kotlin）。换代时用新 Snapshot 的符号表
+// 整体替换——与结构视图绑定同步，保证 generation 一致。
+func (v *LocalTreeView) BindSymbols(t *Table) {
+	if t == nil {
+		v.symbols.Store(nil)
+	} else {
+		v.symbols.Store(t)
+	}
+}
+
+// Symbols 返回当前绑定的符号表（可能为 nil）。
+func (v *LocalTreeView) Symbols() *Table { return v.symbols.Load() }
+
+// HasSymbols 报告是否已绑定符号表（供 ByIdClient 动态分流判定）。
+func (v *LocalTreeView) HasSymbols() bool { return v.symbols.Load() != nil }
+
+// getReferenceById 全局语义查询：引用节点 id → 定义节点 id（PsiReference.resolve）。
+// 底层是 Go 权威符号表 Table.Resolve（玩具语言按名字解析），零 IPC。
+// 未绑定符号表或非引用节点返回 ByIdNull。
+func (v *LocalTreeView) getReferenceById(id uint64) uint64 {
+	t := v.symbols.Load()
+	if t == nil {
+		return ByIdNull
+	}
+	resolved := t.Resolve(id)
+	if resolved == 0 {
+		return ByIdNull
+	}
+	return resolved
+}
+
+// getReferencesById 全局语义查询：定义节点 id → 引用节点 id[]（getReferences/findUsages）。
+func (v *LocalTreeView) getReferencesById(id uint64) []uint64 {
+	t := v.symbols.Load()
+	if t == nil {
+		return nil
+	}
+	return t.FindUsages(id)
+}
 
 // ── byId 兼容门面（签名不变，内部改走对象指针）─────────────────────────
 

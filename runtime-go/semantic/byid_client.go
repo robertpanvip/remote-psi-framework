@@ -18,8 +18,9 @@ import (
 )
 
 // ByIdClient 通过反向 SPSC 环调用 Java 侧 PsiByIdService 的 getXxxById 方法。
-// 绑定 LocalTreeView 后，纯结构 op 在本地 O(1) 短路（零 IPC）；
-// 仅语义 op（resolve/references 等）才走跨进程环。
+// 绑定 LocalTreeView 后，结构 op 在本地 O(1) 短路（零 IPC）；
+// 语义 op（resolve/references/isReferenceTo/findReferenceAt）若视图还绑定了 Go
+// 符号表（BindSymbols），也在本地短路；未绑定时回退跨进程问 Kotlin（保留 fallback）。
 type ByIdClient struct {
 	req  *shm.Ring
 	resp *shm.Ring
@@ -60,9 +61,16 @@ func (c *ByIdClient) LocalTree() *LocalTreeView { return c.local.Load() }
 // 全程没有字符串、offset、uri、对象——Go 只拿到 id。
 // 若已绑定本地视图且 op 可本地回答，直接读本地数组返回，零 IPC。
 func (c *ByIdClient) Call(op ByIdOp, args ...uint64) (uint32, []uint64, error) {
-	if view := c.local.Load(); view != nil && op != OpBatch && LocalCapable(op) {
-		if ids, ok := view.localCall(op, args); ok {
-			return 0, ids, nil
+	if view := c.local.Load(); view != nil && op != OpBatch {
+		// 结构 op 恒本地；语义 op 仅在绑定符号表时本地，否则回退跨进程。
+		if LocalCapable(op) {
+			if ids, ok := view.localCall(op, args); ok {
+				return 0, ids, nil
+			}
+		} else if SemanticCapable(op) && view.HasSymbols() {
+			if ids, ok := view.localSemanticCall(op, args); ok {
+				return 0, ids, nil
+			}
 		}
 	}
 	reqID := c.next
@@ -120,6 +128,11 @@ func (c *ByIdClient) CallResolve(id uint64) (uint64, error) {
 		return ByIdNull, nil
 	}
 	return ids[0], nil
+}
+
+// CallGetReferences 便捷封装：getReferencesById(id) -> id[]。
+func (c *ByIdClient) CallGetReferences(id uint64) ([]uint64, error) {
+	return c.callIds(OpGetReferencesById, id)
 }
 
 // CallChildren 便捷封装：getChildrenById(id) -> id[]。
@@ -346,10 +359,17 @@ func (c *ByIdClient) CallBatch(subRequests [][]byte) ([][2][]uint64, error) {
 	remoteSubs := make([][]byte, 0, len(subRequests))
 	for i, sub := range subRequests {
 		op, args, err := DecodeByIdRequest(sub)
-		if err == nil && op != OpBatch && LocalCapable(op) {
-			if ids, ok := view.localCall(op, args); ok {
-				out[i] = [2][]uint64{{0}, ids}
-				continue
+		if err == nil && op != OpBatch {
+			if LocalCapable(op) {
+				if ids, ok := view.localCall(op, args); ok {
+					out[i] = [2][]uint64{{0}, ids}
+					continue
+				}
+			} else if SemanticCapable(op) && view.HasSymbols() {
+				if ids, ok := view.localSemanticCall(op, args); ok {
+					out[i] = [2][]uint64{{0}, ids}
+					continue
+				}
 			}
 		}
 		remoteIdx = append(remoteIdx, i)

@@ -44,6 +44,49 @@ func LocalCapable(op ByIdOp) bool {
 	return false
 }
 
+// SemanticCapable 报告某 op 是否可由绑定的 Go 符号表本地回答（语义查询本地化）。
+// 与 LocalCapable 分离：这些 op 结构上无法本地，只有视图 BindSymbols 后才行；
+// 未绑定符号表时 ByIdClient 自动回退跨进程问 Kotlin（保留 fallback）。
+// docs/21 中这 15 个 op 原属"必须跨进程"，其中引用解析相关的 4 个现可本地。
+func SemanticCapable(op ByIdOp) bool {
+	switch op {
+	case OpResolveById, OpGetReferencesById, OpIsReferenceToById,
+		OpFindReferenceAtById:
+		return true
+	}
+	return false
+}
+
+// localSemanticCall 在已绑定符号表的视图上执行语义 op。
+// 调用前必须已确认 view.HasSymbols()；返回 ok=false 时回退跨进程。
+func (v *LocalTreeView) localSemanticCall(op ByIdOp, args []uint64) (ids []uint64, ok bool) {
+	if !v.HasSymbols() {
+		return nil, false
+	}
+	arg := func(i int) uint64 {
+		if i < len(args) {
+			return args[i]
+		}
+		return ByIdNull
+	}
+	switch op {
+	case OpResolveById:
+		return []uint64{v.getReferenceById(arg(0))}, true
+	case OpGetReferencesById:
+		return v.getReferencesById(arg(0)), true
+	case OpIsReferenceToById:
+		if v.Node(arg(0)).IsReferenceTo(arg(1)) {
+			return []uint64{1}, true
+		}
+		return []uint64{0}, true
+	case OpFindReferenceAtById:
+		// 玩具语言里引用节点的 owner 就是引用节点自身（符号表以节点为粒度）。
+		// 在元素子树内按 offset 找覆盖它的引用符号，返回其 nodeId。
+		return []uint64{v.findReferenceAt(arg(0), arg(1))}, true
+	}
+	return nil, false
+}
+
 // localCall 在本地视图上执行一个可本地 op，返回与 EncodeByIdResponse 一致的 ids 序列。
 // 调用前必须已通过 LocalCapable(op) 判定；未知 op 返回 ok=false 强制回退跨进程。
 func (v *LocalTreeView) localCall(op ByIdOp, args []uint64) (ids []uint64, ok bool) {
@@ -332,6 +375,35 @@ func (v *LocalTreeView) treeWalkUp(id, typeID uint64) []uint64 {
 		out = []uint64{}
 	}
 	return out
+}
+
+// findReferenceAt 对齐 PsiByIdService.findReferenceElementByIdAtById：
+// offset 相对元素起点，返回元素子树内 rangeInElement 覆盖 offset 的引用符号 nodeId。
+// 玩具语言引用 owner 即引用节点自身，故区间用符号绝对偏移减元素起点。
+func (v *LocalTreeView) findReferenceAt(id, offset uint64) uint64 {
+	n := v.Node(id)
+	t := v.Symbols()
+	if n == nil || t == nil {
+		return ByIdNull
+	}
+	start := uint64(n.StartUTF16())
+	for _, s := range t.Symbols() {
+		if s.Kind != KindReference {
+			continue
+		}
+		// 只考虑元素子树内的引用符号（按绝对偏移落在元素 range 内近似）。
+		abs := uint64(s.StartUtf16)
+		eAbs := uint64(s.EndUtf16)
+		ns, ne := n.TextRange()
+		if abs < uint64(ns) || eAbs > uint64(ne) {
+			continue
+		}
+		relStart, relEnd := abs-start, eAbs-start
+		if offset >= relStart && offset < relEnd {
+			return s.NodeID
+		}
+	}
+	return ByIdNull
 }
 
 func (v *LocalTreeView) findElementOfClassAtOffset(fileID, offset, typeID uint64, strict bool) uint64 {

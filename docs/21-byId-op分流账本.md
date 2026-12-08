@@ -63,25 +63,34 @@ IDE 空白/注释过滤规则（code/visible leaf）的 op，Snapshot 无此信�
 | 50 | prevLeafById | 前序叶子序列前驱 |
 | 53 | collectElementsById | 后代前序遍历 |
 
-## 15 个必须跨进程 op
+## 15 个跨进程 op（其中 4 个绑定符号表后可本地）
 
-| op | 方法 | 为何不能本地 |
+> 2026-12-08 语义查询本地化后，op 9/10/11/16 若视图 `BindSymbols(Table)` 则由 Go
+> 符号表本地回答（`SemanticCapable` + `localSemanticCall`），零 IPC；未绑定时回退跨进程。
+> 数据来源是 Go 权威符号表的"按名字解析"（玩具语言语义），与 Kotlin `PsiReference.resolve`
+> 的 IDEA 精确绑定在真实 PSI 上会分叉——当前玩具语言验证项目等价。
+
+| op | 方法 | 归属（绑定符号表后） |
 |---|---|---|
-| 9 | resolveById | `PsiReference.resolve()` 绑定只在 Kotlin 真实树 |
-| 10 | getReferencesById | 全树 `PsiReference` 解析，Snapshot 无引用关系 |
-| 11 | isReferenceToById | 依赖 9 的 resolve 结果 |
-| 16 | findReferenceElementByIdAtById | `PsiTreeUtil.findReferenceAt` / 注入式引用 |
-| 21 | getNavigationElementById | `PsiElement.getNavigationElement()` 语言可覆盖 |
-| 22 | getOriginalElementById | `PsiElement.getOriginalElement()` IDEA 语义 |
-| 24 | isEquivalentToById | `PsiElement.isEquivalentTo()` 结构等价语义 |
-| 26 | isPhysicalById | 依赖 VirtualFile 环境（测试树 false/生产 true） |
-| 27 | isWritableById | 依赖文件只读状态 |
-| 29 | getReferenceElementById | 首个 `PsiReference` 的 owner |
-| 30 | getRangeInElementById | `PsiReference.getRangeInElement()` |
-| 31 | getAbsoluteRangeById | `PsiReference.getAbsoluteRange()` |
-| 32 | isSoftById | `PsiReference.isSoft()` |
-| 51 | nextCodeLeafById | IDE 空白/注释过滤规则（Snapshot 无 token 分类） |
-| 52 | nextVisibleLeafById | IDE 可见性规则 |
+| 9 | resolveById | **可本地**：`Table.Resolve`（名字解析）；未绑回退 |
+| 10 | getReferencesById | **可本地**：`Table.FindUsages`；未绑回退 |
+| 11 | isReferenceToById | **可本地**：resolve 结果比较；未绑回退 |
+| 16 | findReferenceElementByIdAtById | **可本地**：符号表按 rangeInElement 查引用；未绑回退 |
+| 21 | getNavigationElementById | 跨进程：`PsiElement.getNavigationElement()` 语言可覆盖 |
+| 22 | getOriginalElementById | 跨进程：`PsiElement.getOriginalElement()` IDEA 语义 |
+| 24 | isEquivalentToById | 跨进程：`PsiElement.isEquivalentTo()` 结构等价语义 |
+| 26 | isPhysicalById | 跨进程：依赖 VirtualFile 环境（测试树 false/生产 true） |
+| 27 | isWritableById | 跨进程：依赖文件只读状态 |
+| 29 | getReferenceElementById | 跨进程：首个 `PsiReference` 的 owner |
+| 30 | getRangeInElementById | 跨进程：`PsiReference.getRangeInElement()` |
+| 31 | getAbsoluteRangeById | 跨进程：`PsiReference.getAbsoluteRange()` |
+| 32 | isSoftById | 跨进程：`PsiReference.isSoft()` |
+| 51 | nextCodeLeafById | 跨进程：IDE 空白/注释过滤规则（Snapshot 无 token 分类） |
+| 52 | nextVisibleLeafById | 跨进程：IDE 可见性规则 |
+
+**写操作**：不在 53 个 byId op 内——rename/edit 走独立 `WriteRpcClient`（`write_rpc.go`），
+返回 TextEdit + 新 SnapshotID；`SnapshotRenewer` 把 View/Table/ProjectIndex 整代原子替换，
+陈旧写请求被拒。写绝不进 byId 读环。
 
 ## 语义对齐保障
 
