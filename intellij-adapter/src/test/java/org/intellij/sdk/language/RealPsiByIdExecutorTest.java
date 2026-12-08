@@ -139,6 +139,28 @@ public class RealPsiByIdExecutorTest extends BasePlatformTestCase {
         System.out.println("[REAL-EXEC] OK references: decl#" + decl + " refs=" + refs.length);
     }
 
+    /** 3b. isReferenceToById NULL_ID 边界回归：resolve 落空(&& target=-1)不得误判 true。
+     *  原 bug：dispatch 内联 resolve(a)==b，-1==-1 对任意非引用元素都返回 true。 */
+    public void testIsReferenceToNullIdGuard() throws Exception {
+        load();
+        // 正向对照：真引用 -> 真声明 = true
+        long vBar = idOfText("bar");
+        long decl = one(ByIdCommandServer.Op.RESOLVE_BY_ID, vBar);
+        assertEquals("valid ref -> decl = 1", 1L,
+                one(ByIdCommandServer.Op.IS_REFERENCE_TO_BY_ID, vBar, decl));
+
+        // bug 场景 1：无效 id(-1) + target=-1，应为 0
+        assertEquals("NULL id + NULL target = 0", 0L,
+                one(ByIdCommandServer.Op.IS_REFERENCE_TO_BY_ID, PsiHandleRegistry.NULL_ID, PsiHandleRegistry.NULL_ID));
+        // bug 场景 2：有效但非引用元素(root file) + target=-1，resolve 落空 -> -1，应仍为 0
+        assertEquals("non-ref element + NULL target = 0", 0L,
+                one(ByIdCommandServer.Op.IS_REFERENCE_TO_BY_ID, 0L, PsiHandleRegistry.NULL_ID));
+        // bug 场景 3：真引用 + 错误 target，应为 0
+        assertEquals("valid ref + wrong target = 0", 0L,
+                one(ByIdCommandServer.Op.IS_REFERENCE_TO_BY_ID, vBar, 0L));
+        System.out.println("[REAL-EXEC] OK isReferenceTo NULL_ID guard (no -1==-1 false positive)");
+    }
+
     /** 4b. O(1) 邻接缓存正确性：每个 id 的 parent/children/sibling 与真实 AST 逐一对拍。 */
     public void testAdjacencyCacheMatchesAst() throws Exception {
         load();

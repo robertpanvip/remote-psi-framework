@@ -106,9 +106,14 @@ class PsiByIdService @JvmOverloads constructor(
         return LongArray(out.size) { i -> out[i] }
     }
 
-    /** PsiReference.isReferenceTo() -> isReferenceToById(id, targetId)。 */
-    fun isReferenceToById(id: Long, targetId: Long): Boolean =
-        resolveById(id) == targetId && id != PsiHandleRegistry.NULL_ID
+    /** PsiReference.isReferenceTo() -> isReferenceToById(id, targetId)。
+     *  必须同时守卫输入 id、targetId 与 resolve 结果：三者任一为 NULL_ID 都返回 false，
+     *  否则非引用元素 resolve 返回 -1 会与 targetId=-1 误判为 true。 */
+    fun isReferenceToById(id: Long, targetId: Long): Boolean {
+        if (id == PsiHandleRegistry.NULL_ID || targetId == PsiHandleRegistry.NULL_ID) return false
+        val resolved = resolveById(id)
+        return resolved != PsiHandleRegistry.NULL_ID && resolved == targetId
+    }
 
     private fun allElements(): List<PsiElement> {
         val out = ArrayList<PsiElement>(reg.size())

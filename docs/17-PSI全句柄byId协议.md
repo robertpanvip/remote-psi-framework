@@ -244,6 +244,39 @@ Go→Kotlin 跨进程（run_byid_cross.sh）：3/3
    是语义操作，走 `SemanticRpcClient`（用 Snapshot nodeId 定位）——本身即 byId 版；
    `getText`/`getName` 等字符串由 Go 本地 Snapshot 读取，**不进纯整数环**（架构约束）。
 
-**回归实测**：Go `go test ./...` 全绿；byId 链 15/15（`run_byid_verify.sh`）；
+**回归实测**：Go `go test ./...` 全绿；byId 链 16/16（`run_byid_verify.sh`）；
 硬切生产路径 2/2（`run_hardcut.sh`）；跨进程真实树 6/6（`run_byid_cross_real.sh`）；
 语义生态 7/7（`run_semantic_poc.sh`）。
+
+## 10. isReferenceToById 边界 bug 修复（2026-12-11）
+
+发现并修复真实 bug：`IS_REFERENCE_TO_BY_ID`(11) 原在 `dispatch` 内联 `resolveById(a)==b`，
+当 `a` 为无效 id（或非引用元素，resolve 返回 NULL_ID=-1）且 `b=-1` 时，`-1==-1` 误判为 true。
+修复分三层保持一致：`ByIdExecutor.isReferenceToById` 默认实现同时守卫输入 id、targetId 与
+resolve 结果；`PsiByIdService.isReferenceToById` 同步修正根本逻辑；`RealPsiByIdExecutor`
+覆盖并在 nodeId 空间守卫。`dispatch` op11 改为委托 `executor.isReferenceToById`。
+回归测试 `testIsReferenceToNullIdGuard` 覆盖三种边界（NULL+NULL、非引用+NULL、ref+错 target）。
+
+## 11. 导航效率实测：与原生 PSI 直调对比（2026-12-11）
+
+`ByIdBenchmarkTest` + `run_byid_bench.sh`：同一棵真实 PSI 树（15 节点），
+取父节点各路径跑 300000 次、3 轮取中位数（IDEA 2026.2 + JDK25，ns/op）：
+
+| 路径 | ns/op | 相对原生直调 |
+|---|---|---|
+| ① 原生 `PsiElement.getParent()` | 161.0 | 1.00×（基线） |
+| ② 原生 + IDEA 读锁 | 227.6 | 1.41×（读锁 +66.6ns） |
+| ③ `PsiByIdService.getParentById(index)` 纯数组读 | **5.1** | **0.032×（快 31×）** |
+| ④ `RealPsiByIdExecutor.getParentById(nodeId)` | 720.6 | 4.48× |
+| ⑤ `ByIdCommandServer.dispatch(帧)`（不含 IPC） | 786.1 | 4.88× |
+| ⑥ `ASTNode.getTreeParent()` 底层基线 | 7.5 | 0.047× |
+
+**结论修正**（推翻上一轮"导航常数偏高"的定性判断）：核心 O(1) 邻接缓存（③）
+**比原生 PSI 直调快约 31 倍**——预建数组读完胜原生 `getParent()` 的虚调用链。
+真正慢的是 ④/⑤ 的**包装层**：每帧两次 `runReadAction` 读锁（②已证 +66.6ns）
+与 nodeId↔index 的 HashMap 转换，叠加后达 720–786ns/op（约原生 4.5×）。
+
+**优化方向**（未实施）：④ 内部 `resolveById`/`isReferenceToById` 会在一次 `read{}` 里
+再次调用 `read{}`，产生嵌套读锁；合并且把读锁提到批量命令(12)外层、对整批子命令
+只加一次锁，可显著摊薄 ④/⑤ 开销。`getReferencesById`（全树 O(n) 扫描）仍是
+最大性能短板，原生 FindUsages 有索引、近似 O(命中)。

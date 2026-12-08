@@ -67,6 +67,17 @@ class ByIdCommandServer private constructor(
         fun getReferencesById(id: Long): LongArray
 
         /**
+         * isReferenceToById(id, targetId)：id 是否为指向 targetId 的引用。
+         * 基于 resolveById，但必须守卫 NULL_ID——否则无效 id（或非引用元素）
+         * resolve 返回 -1 且 targetId=-1 时会误判 true。默认实现供旧 executor 兼容。
+         */
+        fun isReferenceToById(id: Long, targetId: Long): Boolean {
+            if (id == ByIdCommandServer.NULL_ID || targetId == ByIdCommandServer.NULL_ID) return false
+            val resolved = resolveById(id)
+            return resolved != ByIdCommandServer.NULL_ID && resolved == targetId
+        }
+
+        /**
          * findChildrenOfTypeById(id, typeId)：硬切后按数字 typeId 过滤 elementType
          * ("TYPE_<id>")。默认实现返回空，保持旧 executor 源码兼容；真实实现见 RealPsiByIdExecutor。
          */
@@ -207,7 +218,7 @@ class ByIdCommandServer private constructor(
                     Op.FIND_CHILDREN_OF_TYPE_BY_ID -> executor.findChildrenOfTypeIdById(args[0], args[1])
                     Op.RESOLVE_BY_ID -> one(executor.resolveById(args[0]))
                     Op.GET_REFERENCES_BY_ID -> executor.getReferencesById(args[0])
-                    Op.IS_REFERENCE_TO_BY_ID -> one(if (executor.resolveById(args[0]) == args[1]) 1L else 0L)
+                    Op.IS_REFERENCE_TO_BY_ID -> one(if (executor.isReferenceToById(args[0], args[1])) 1L else 0L)
                     Op.GET_TEXT_RANGE_BY_ID -> {
                         val r = executor.getTextRangeById(args[0])
                         longArrayOf(r[0].toLong(), r[1].toLong())

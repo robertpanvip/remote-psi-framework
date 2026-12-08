@@ -125,6 +125,13 @@ class RealPsiByIdExecutor @JvmOverloads constructor(
     override fun resolveById(id: Long): Long = read { toExternal(svc.resolveById(toIndex(id))) }
     override fun getReferencesById(id: Long): LongArray = read { toExternalArray(svc.getReferencesById(toIndex(id))) }
 
+    /** nodeId 空间守卫：任一为 NULL 或 resolve 落空都 false，避免 -1==-1 误判。 */
+    override fun isReferenceToById(id: Long, targetId: Long): Boolean = read {
+        if (id == ByIdCommandServer.NULL_ID || targetId == ByIdCommandServer.NULL_ID) return@read false
+        val resolved = resolveById(id)
+        resolved != ByIdCommandServer.NULL_ID && resolved == targetId
+    }
+
     // ---- 标量：纯整数，可进环；字符串类（getText/getName）Go 本地 Snapshot 读，不进环 ----
     override fun getTextRangeById(id: Long): IntArray = read { svc.getTextRangeById(toIndex(id)) }
     override fun getElementTypeIdById(id: Long): Long = read {
