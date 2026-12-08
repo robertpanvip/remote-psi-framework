@@ -1,20 +1,19 @@
 // 生产版建树入口（零语言语义）。
 //
-// 职责（docs/18）：把 Go/Rust 构建协议 → IDEA 原生 PSI 树 → 分配稳定 id → 绑定 byId 服务。
+// 职责（docs/18 + 硬切 docs/19）：把 Go/Rust 的树数据 → IDEA 原生 PSI 树 → 分配稳定 id → 绑定 byId 服务。
 //
-//   Go emitbuild ──[SRC/TOK/EVT 协议, /dev/shm]──> NativeAstBuilder.buildFromFile
-//     → 通用 Lexer/Parser（协议驱动，不执行语言词法/语法）
-//     → PsiFileFactory.createFileFromText → 原生 PsiFile
-//     → RealPsiByIdExecutor 对真实树做 AST 前序 id 绑定
-//     → ByidTreeService.bind(documentId, psiFile)
+//   数据源（二选一）：
+//     (a) emitbuild 的 SRC/TOK/EVT 文本协议 → buildFromProtocol
+//     (b) Snapshot 节点表（生产路径）      → buildFromSnapshot
+//   → 通用 Lexer/Parser（协议驱动，不执行语言词法/语法）
+//   → PsiFileFactory.createFileFromText → 原生 PsiFile
+//   → RealPsiByIdExecutor 对真实树做 AST 前序 id 绑定
+//   → ByidTreeService.bind(documentId, psiFile)
 //
-// 并发模型：ParserDefinition 按 Language 全局注册一次（ensureRegistered 幂等）；
-// 协议经 ThreadLocal 传给 createLexer/createParser，build() 内 set→create→remove 全在
-// 同一调用栈同步完成，不同线程各有独立 ThreadLocal，无交错。消除了 test Fixture 里
-// "外部显式 set/remove" 的脆弱性，且不需要 FileViewProvider 参与。
-//
-// FileViewProvider 暂不切换（能力先行、最后切换，docs/18 §1）：本入口产出的原生树独立
-// 供 byId 服务使用，现有 RemotePsiFile 影子 PSI 与 11 扩展点保持不动。
+// 语言统一：原生树绑定 RemoteLanguage("RemotePSI")，与 plugin.xml 11 个扩展点对齐。
+// 递归防护：createFileFromText 会再次触发注册在 RemotePSI 的 FileViewProviderFactory；
+//   BUILDING ThreadLocal 标志让 Factory 在内部建树期返回 null（走平台默认建树路径），
+//   递归自然断开。这与 BuildContextHolder 同属同一调用栈，无并发交错。
 package dev.remotepsi.nativeast
 
 import com.intellij.lang.ASTNode
@@ -31,6 +30,7 @@ import com.intellij.psi.PsiFileFactory
 import com.intellij.psi.tree.IFileElementType
 import com.intellij.psi.tree.TokenSet
 import dev.remotepsi.psi.ByidTreeService
+import dev.remotepsi.psi.RemoteFileType
 import org.intellij.sdk.language.semantic.RealPsiByIdExecutor
 import org.jetbrains.annotations.NotNull
 import java.nio.charset.StandardCharsets
@@ -44,6 +44,8 @@ private class BuildContext(val protocol: BuildProtocol, var parser: EventDrivenP
 /** 建树期 ThreadLocal：ParserDefinition 与 Builder 共用，全在同一调用栈 set/remove。 */
 private object BuildContextHolder {
     val CURRENT = ThreadLocal<BuildContext>()
+    /** 内部建树期标志：Factory 见到 true 就直接返回 null，避免 createFileFromText 递归。 */
+    val BUILDING = ThreadLocal.withInitial { false }
 }
 
 /** 通用 ParserDefinition：lexer/parser 从 ThreadLocal 的协议取，零语言语义。 */
@@ -72,20 +74,10 @@ private class RemoteAstParserDefinition : ParserDefinition {
         ParserDefinition.SpaceRequirements.MAY
 }
 
-/** 通用 PsiFile：语言为 RemoteAstLanguage，零语言扩展方法。 */
+/** 通用 PsiFile：语言统一为 RemoteLanguage("RemotePSI")，零语言扩展方法。 */
 class RemoteAstPsiFile(@NotNull viewProvider: FileViewProvider) :
-    com.intellij.extapi.psi.PsiFileBase(viewProvider, RemoteAstLanguage.INSTANCE) {
-    override fun getFileType() = RemoteAstFileType.INSTANCE
-}
-
-/** 通用 FileType：绑定 RemoteAstLanguage。 */
-class RemoteAstFileType private constructor() :
-    com.intellij.openapi.fileTypes.LanguageFileType(RemoteAstLanguage.INSTANCE) {
-    companion object { @JvmField val INSTANCE = RemoteAstFileType() }
-    override fun getName() = "RemotePSI.Native"
-    override fun getDescription() = "Go-driven native PSI tree"
-    override fun getDefaultExtension() = "rpsn"
-    override fun getIcon() = null
+    com.intellij.extapi.psi.PsiFileBase(viewProvider, RemoteLang.INSTANCE) {
+    override fun getFileType() = RemoteFileType.INSTANCE
 }
 
 /** 建树结果（普通 val 生成 Java getXxx()，便于 Java 测试/调用方消费）。 */
@@ -101,8 +93,8 @@ class NativeBuildResult(
  * 生产版建树服务（applicationService 入口）。
  *
  * 用 [getInstance] 获取真实实例；[buildFromFile] 读 /dev/shm 协议文件建树并绑定 byId 服务；
- * [buildFromProtocol] 直接吃协议字符串（测试/进程内驱动）。Project 由调用方显式传入——
- * production 由文档管理器提供，测试由 BasePlatformTestCase.getProject() 提供。
+ * [buildFromProtocol] 直接吃协议字符串；[buildFromSnapshot] 从 Snapshot 节点表建树（生产路径）。
+ * Project 由调用方显式传入——production 由文档管理器提供，测试由 BasePlatformTestCase.getProject() 提供。
  */
 class NativeAstBuilder {
     private val registered = AtomicBoolean(false)
@@ -110,15 +102,25 @@ class NativeAstBuilder {
     companion object {
         private val DEF = RemoteAstParserDefinition()
 
+        /** 容器未注册 applicationService 时的 fallback（测试/轻量环境）。 */
+        private val FALLBACK = NativeAstBuilder()
+
         @JvmStatic
-        fun getInstance(): NativeAstBuilder =
-            ApplicationManager.getApplication().getService(NativeAstBuilder::class.java)
+        fun getInstance(): NativeAstBuilder = try {
+            ApplicationManager.getApplication().getService(NativeAstBuilder::class.java) ?: FALLBACK
+        } catch (t: Throwable) {
+            FALLBACK
+        }
+
+        /** Factory 在建树内部被重入时查询此标志，返回 true 表示应走平台默认路径。 */
+        @JvmStatic
+        fun isBuilding(): Boolean = BuildContextHolder.BUILDING.get()
     }
 
-    /** 幂等注册通用 ParserDefinition 到 RemoteAstLanguage（全局一次）。 */
+    /** 幂等注册通用 ParserDefinition 到统一语言 RemoteLanguage（全局一次）。 */
     private fun ensureRegistered() {
         if (registered.compareAndSet(false, true)) {
-            LanguageParserDefinitions.INSTANCE.addExplicitExtension(RemoteAstLanguage.INSTANCE, DEF)
+            LanguageParserDefinitions.INSTANCE.addExplicitExtension(RemoteLang.INSTANCE, DEF)
         }
     }
 
@@ -126,32 +128,61 @@ class NativeAstBuilder {
     @JvmOverloads
     fun buildFromFile(
         project: Project, documentId: Long, path: Path, treeService: ByidTreeService,
-        fileName: String = "native.rpsn"
+        fileName: String = "native.rpsi"
     ): NativeBuildResult {
         val text = String(Files.readAllBytes(path), StandardCharsets.UTF_8)
         return buildFromProtocol(project, documentId, text, treeService, fileName)
     }
 
-    /**
-     * 直接吃协议字符串建树并绑定。
-     * [treeService] 显式传入而非内部 getInstance——production 由插件取 applicationService，
-     * 测试可传直接 new 的实例（与 ByidTreeServiceTest 一致），不依赖 IDEA 容器加载 plugin.xml。
-     */
+    /** 直接吃协议字符串建树并绑定。 */
     @JvmOverloads
     fun buildFromProtocol(
         project: Project, documentId: Long, protocolText: String, treeService: ByidTreeService,
-        fileName: String = "native.rpsn"
+        fileName: String = "native.rpsi"
     ): NativeBuildResult {
-        ensureRegistered()
         val protocol = BuildProtocol.parse(protocolText)
+        return buildAndBind(project, documentId, protocol, treeService, fileName)
+    }
+
+    /** 从 Snapshot 节点表建树并绑定（生产路径）。 */
+    @JvmOverloads
+    fun buildFromSnapshot(
+        project: Project, documentId: Long, reader: dev.remotepsi.reader.SnapshotReader,
+        treeService: ByidTreeService, fileName: String = "native.rpsi"
+    ): NativeBuildResult {
+        val protocol = SnapshotTreeBuilder.toProtocol(reader)
+        return buildAndBind(project, documentId, protocol, treeService, fileName)
+    }
+
+    /** 纯建树（不绑定）：供 FileViewProvider 复用，协议对象 → 原生 PsiFile。 */
+    fun buildTree(project: Project, protocol: BuildProtocol, fileName: String): PsiFile =
+        buildTreeDetailed(project, protocol, fileName).psiFile
+
+    /** 建树详情：原生 PsiFile + token 失配数。 */
+    private data class BuiltTree(val psiFile: PsiFile, val mismatch: Int)
+
+    private fun buildTreeDetailed(project: Project, protocol: BuildProtocol, fileName: String): BuiltTree {
+        ensureRegistered()
         val ctx = BuildContext(protocol)
-        val psiFile = try {
+        BuildContextHolder.BUILDING.set(true)
+        try {
             BuildContextHolder.CURRENT.set(ctx)
-            PsiFileFactory.getInstance(project)
-                .createFileFromText(fileName, RemoteAstFileType.INSTANCE, protocol.src)
+            val psiFile = PsiFileFactory.getInstance(project)
+                .createFileFromText(fileName, RemoteFileType.INSTANCE, protocol.src)
+            return BuiltTree(psiFile, ctx.parser?.mismatchCount ?: -1)
         } finally {
             BuildContextHolder.CURRENT.remove()
+            BuildContextHolder.BUILDING.remove()
         }
+    }
+
+    /** 建树 + 分配 id + 绑定 byId 服务。 */
+    private fun buildAndBind(
+        project: Project, documentId: Long, protocol: BuildProtocol,
+        treeService: ByidTreeService, fileName: String
+    ): NativeBuildResult {
+        val built = buildTreeDetailed(project, protocol, fileName)
+        val psiFile = built.psiFile
 
         // 节点数：读锁内用一个独立 registry 对真实树做前序索引（与 executor 内部同逻辑）。
         val nodeCount = ApplicationManager.getApplication().runReadAction<Int> {
@@ -161,8 +192,6 @@ class NativeAstBuilder {
         }
         // 绑定 byId 服务：executor 内部对真实树做 AST 前序 id 绑定（根 id 固定 0）。
         val rootId = treeService.bind(documentId, psiFile)
-        return NativeBuildResult(
-            documentId, rootId, nodeCount, ctx.parser?.mismatchCount ?: -1, psiFile
-        )
+        return NativeBuildResult(documentId, rootId, nodeCount, built.mismatch, psiFile)
     }
 }

@@ -4,6 +4,9 @@
 // Go（或 Rust）语言服务在构建协议里输出 elementType 的名字字符串，本工厂按名字
 // 惰性创建并缓存 IElementType 实例——Kotlin 侧只认名字，不解释语言语义。
 // 换语言/换后端只改发射端输出的名字，本文件零改动。
+//
+// 硬切后唯一语言句柄：统一到 dev.remotepsi.psi.RemoteLanguage("RemotePSI")，
+// 与 plugin.xml 所有 language="RemotePSI" 的 11 个扩展点对齐，不再并存第二套语言。
 package dev.remotepsi.nativeast
 
 import com.intellij.lang.Language
@@ -11,16 +14,14 @@ import com.intellij.psi.TokenType
 import com.intellij.psi.tree.IElementType
 import com.intellij.psi.tree.IFileElementType
 import com.intellij.psi.tree.TokenSet
+import dev.remotepsi.psi.RemoteLanguage
 import java.util.concurrent.ConcurrentHashMap
 
-/** 唯一的远程语言句柄。语言语义在 Go/Rust 侧，这里只是一个 IDEA 平台句柄。 */
-class RemoteAstLanguage private constructor() : Language(ID) {
-    companion object {
-        // 独立 ID：不能与旧架构 RemoteLanguage("RemotePSI") 冲突——本阶段两套并存。
-        const val ID = "RemotePSI.Native"
-        @JvmField val INSTANCE = RemoteAstLanguage()
-    }
-    override fun getDisplayName(): String = "Remote PSI (Go-driven)"
+/** 唯一的远程语言句柄：与插件 RemoteLanguage("RemotePSI") 复用同一单例。 */
+object RemoteLang {
+    @JvmField
+    val INSTANCE: Language = RemoteLanguage.getInstance("RemotePSI", "remote-engine")
+    const val ID = "RemotePSI"
 }
 
 /**
@@ -31,12 +32,12 @@ class RemoteAstLanguage private constructor() : Language(ID) {
 class RemoteElementType internal constructor(
     val nodeName: String,
     val isToken: Boolean
-) : IElementType(nodeName, RemoteAstLanguage.INSTANCE)
+) : IElementType(nodeName, RemoteLang.INSTANCE)
 
 /** 通用元素类型工厂与全局单例，供协议解析与 ParserDefinition 共用。 */
 object RemoteElementTypes {
     /** 文件根节点类型（全局单例，稳定）。 */
-    val FILE: IFileElementType = IFileElementType(RemoteAstLanguage.INSTANCE)
+    val FILE: IFileElementType = IFileElementType(RemoteLang.INSTANCE)
 
     private val cache = ConcurrentHashMap<String, IElementType>()
 

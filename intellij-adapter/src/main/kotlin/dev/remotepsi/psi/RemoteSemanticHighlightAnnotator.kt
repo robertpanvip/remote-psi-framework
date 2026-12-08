@@ -17,13 +17,13 @@ import org.jetbrains.annotations.NotNull
  */
 class RemoteSemanticHighlightAnnotator : Annotator {
     override fun annotate(@NotNull element: PsiElement, @NotNull holder: AnnotationHolder) {
-        if (element !is RemotePsiFile) return
-        val factory = element.factory ?: return
-        val snapshot = factory.snapshot
-        val rpc = factory.rpc ?: return
+        if (element !is com.intellij.psi.PsiFile) return // 只在根文件触发一次
+        val ctx = RemotePsiContext.ofFile(element) ?: return
+        val rpc = ctx.rpc
+        val snapshot = ctx.reader
 
         val uri = element.virtualFile?.url ?: element.name
-        val tokens = rpc.semanticTokens(snapshot.snapshotId, snapshot.documentVersion, uri)
+        val tokens = rpc.semanticTokens(ctx.snapshotId, ctx.documentVersion, uri)
             ?: return
         if (tokens.isEmpty()) return
 

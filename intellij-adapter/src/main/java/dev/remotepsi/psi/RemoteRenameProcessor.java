@@ -6,26 +6,30 @@ import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
-import com.intellij.psi.PsiNamedElement;
 import com.intellij.refactoring.listeners.RefactoringElementListener;
 import com.intellij.refactoring.rename.RenamePsiElementProcessorBase;
 import com.intellij.usageView.UsageInfo;
+import dev.remotepsi.reader.SnapshotReader;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Arrays;
 
 /**
- * 方案 A：重命名处理器 EP。
+ * 远程 PSI 重命名处理器（硬切后操作原生 PSI 树）。
  *
- * <p>远程 PSI 不可直接修改（setName 抛异常）。本处理器把重命名委派给
- * 语义 RPC 生成的 TextEdit，在 WriteCommandAction 内应用到真实 Document
- * （UTF-16 区间，与 Phase 7 DocumentWriteTest 一致）。RPC 结果带 snapshotId，
- * 过期时丢弃，不在 EDT 等待 Go。
+ * <p>原生树元素不可直接 setName；重命名委派给语义 RPC 生成的 TextEdit，在
+ * WriteCommandAction 内应用到真实 Document（UTF-16 区间）。元素的 Snapshot nodeId
+ * 由 {@link NativeTreeIndexer} 前序挂载，经 {@link RemotePsiContext} 读取——
+ * 不再依赖任何影子 PSI 类型。
  */
 public final class RemoteRenameProcessor extends RenamePsiElementProcessorBase {
     @Override
     public boolean canProcessElement(@NotNull PsiElement element) {
-        return element instanceof RemotePsiNamedElement;
+        RemotePsiContext ctx = RemotePsiContext.of(element);
+        if (ctx == null) return false;
+        long nodeId = RemotePsiContext.snapshotNodeIdOf(element);
+        return nodeId != SnapshotReader.INVALID_INDEX && element.getText() != null
+                && !element.getText().isEmpty();
     }
 
     @Override
@@ -33,20 +37,19 @@ public final class RemoteRenameProcessor extends RenamePsiElementProcessorBase {
                               @NotNull String newName,
                               UsageInfo @NotNull [] usages,
                               RefactoringElementListener listener) {
-        if (!(element instanceof RemotePsiNamedElement)) return;
-        RemotePsiElement remote = (RemotePsiElement) element;
-        RemotePsiFactory factory = remote.getFactory();
-        SemanticRpcClient rpc = factory.getRpc();
+        RemotePsiContext ctx = RemotePsiContext.of(element);
+        if (ctx == null) return;
+        SemanticRpcClient rpc = ctx.getRpc();
+        if (rpc == null) return;
+        long nodeId = RemotePsiContext.snapshotNodeIdOf(element);
+        if (nodeId == SnapshotReader.INVALID_INDEX) return;
+
         SemanticRpcClient.TextEdit[] edits = rpc.rename(
-                factory.getSnapshotId(),
-                factory.getSnapshot().documentVersion,
-                remote.getNodeId(), newName);
+                ctx.getSnapshotId(), ctx.getDocumentVersion(), nodeId, newName);
         if (edits == null || edits.length == 0) return;
 
-        // 用 factory 的权威文件：引用节点（TYPE_IDENTIFIER）的 containingFile 可能为 null，
-        // 直接 element.getContainingFile() 会 NPE（实测发现并修复的真实 bug）。
         com.intellij.psi.PsiFile container = element.getContainingFile();
-        if (container == null) container = factory.getFile();
+        if (container == null) return;
         VirtualFile vf = container.getVirtualFile();
         if (vf == null) return;
         Document doc = FileDocumentManager.getInstance().getDocument(vf);

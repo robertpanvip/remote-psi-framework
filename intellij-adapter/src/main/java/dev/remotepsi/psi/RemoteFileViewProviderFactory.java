@@ -5,32 +5,126 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.FileViewProviderFactory;
+import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
+import dev.remotepsi.nativeast.NativeAstBuilder;
+import dev.remotepsi.nativeast.NativeBuildResult;
 import dev.remotepsi.reader.SnapshotReader;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Comparator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
- * 平台 FileViewProviderFactory 扩展实现。
+ * 平台 FileViewProviderFactory 扩展实现（硬切后唯一树源）。
  *
- * <p>仅在文件已通过 {@link RemotePsiBridge#bind} 绑定到 Snapshot 时接管；
- * 未绑定文件返回 null，交由平台默认 Provider 处理，避免劫持其他 .rpsi 文件。
+ * <p>打开 .rpsi 文件时：
+ * <ol>
+ *   <li>若文件已通过 {@link RemotePsiBridge#bind} 绑定，直接用该 Snapshot（测试/显式装配路径）；</li>
+ *   <li>否则按约定自动绑定（生产 lazy 入口，见 {@link #autoBind}）：
+ *       文件名 {@code doc-<documentId>.rpsi} → documentId，快照目录取最新
+ *       {@code snapshot-<N>.bin}。</li>
+ * </ol>
+ * 未命中约定返回 null，交平台默认 Provider，避免劫持其他文件。
+ *
+ * <p>原生建树经 {@code PsiFileFactory.createFileFromText} 会再次触发本 Factory
+ * （同一语言 RemotePSI）——{@link NativeAstBuilder#isBuilding()} 标志让重入返回 null，
+ * 递归断在平台默认建树路径。
  */
 public final class RemoteFileViewProviderFactory implements FileViewProviderFactory {
+
+    private static final Pattern DOC_NAME = Pattern.compile("^doc-(\\d+)\\.rpsi$");
+    /** 快照根目录：系统属性 rpsi.snapshot.dir 可覆盖，默认 /dev/shm/remotepsi。 */
+    private static final String SNAPSHOT_DIR_PROP = "rpsi.snapshot.dir";
+    private static final String DEFAULT_SNAPSHOT_DIR = "/dev/shm/remotepsi";
+
     @Override
     public FileViewProvider createFileViewProvider(@NotNull VirtualFile file,
                                                    @NotNull Language language,
                                                    @NotNull PsiManager manager,
                                                    boolean eventSystemEnabled) {
+        // 内部建树重入：返回 null 走平台默认建树路径，避免无限递归。
+        if (NativeAstBuilder.isBuilding()) return null;
+
         Project project = manager.getProject();
         RemotePsiBridge.Binding binding = RemotePsiBridge.get(project).binding(file);
-        if (binding == null) return null;
+        if (binding == null) {
+            // 生产 lazy 入口：按文件名约定自动绑定；失败则不接管。
+            binding = autoBind(project, file);
+            if (binding == null) return null;
+        }
 
         SnapshotReader reader = binding.reader();
-        RemoteLanguage remoteLanguage = RemoteLanguage.getInstance("RemotePSI", "remote-engine");
-        RemotePsiFactory factory = new RemotePsiFactory(manager, remoteLanguage, reader,
-                binding.rpc(), file.getName(), RemoteFileType.INSTANCE, file);
-        return new RemoteFileViewProvider(new RemoteFileViewProvider.PsiManagerHolder(
-                manager, factory.getFile(), file, eventSystemEnabled), remoteLanguage, reader,
-                RemoteFileType.INSTANCE);
+        long documentId = reader.documentId;
+        NativeAstBuilder builder = NativeAstBuilder.getInstance();
+        NativeBuildResult built = builder.buildFromSnapshot(
+                project, documentId, reader, ByidTreeService.getInstance(), file.getName());
+        PsiFile nativeFile = built.getPsiFile();
+        // 注入语义上下文：扩展点统一经 RemotePsiContext.of(file) 取 reader/rpc，
+        // 彻底替代旧影子 PSI 的 getFactory()。
+        RemotePsiContext.attach(nativeFile, new RemotePsiContext(reader, binding.rpc(), documentId));
+        dev.remotepsi.nativeast.NativeTreeIndexer.attach(nativeFile, reader);
+
+        return new NativeFileViewProvider(
+                manager, nativeFile, language, reader, RemoteFileType.INSTANCE,
+                file, eventSystemEnabled);
+    }
+
+    /**
+     * 生产 lazy 绑定：从文件名解析 documentId，从快照目录取该文档最新的 snapshot，
+     * open reader 并 bind 到 VirtualFile。返回 null 表示不符合约定或找不到快照。
+     */
+    private @Nullable RemotePsiBridge.Binding autoBind(@NotNull Project project, @NotNull VirtualFile file) {
+        Matcher m = DOC_NAME.matcher(file.getName());
+        if (!m.matches()) return null;
+        long documentId;
+        try {
+            documentId = Long.parseLong(m.group(1));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+
+        String dir = System.getProperty(SNAPSHOT_DIR_PROP, DEFAULT_SNAPSHOT_DIR);
+        Path snapDir = Paths.get(dir);
+        if (!Files.isDirectory(snapDir)) return null;
+
+        // 找该 documentId 的最新 snapshot-<N>.bin：Snapshot header 的 documentId 字段需匹配，
+        // 这里先用目录内最新文件，buildFromSnapshot 前的身份校验由 reader.documentId 兜底。
+        Path latest;
+        try (Stream<Path> s = Files.list(snapDir)) {
+            latest = s.filter(p -> p.getFileName().toString().matches("snapshot-\\d+\\.bin"))
+                    .max(Comparator.comparingLong(p -> {
+                        String n = p.getFileName().toString();
+                        try {
+                            return Long.parseLong(n.substring("snapshot-".length(), n.length() - 4));
+                        } catch (NumberFormatException e) {
+                            return Long.MIN_VALUE;
+                        }
+                    }))
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
+        if (latest == null) return null;
+
+        SnapshotReader reader;
+        try {
+            reader = SnapshotReader.open(latest);
+        } catch (IOException e) {
+            return null;
+        }
+        // 身份校验：快照的 documentId 必须与文件名解析值一致，否则不接管。
+        if (reader.documentId != documentId) {
+            try { reader.close(); } catch (IOException ignored) { }
+            return null;
+        }
+        return RemotePsiBridge.get(project).bind(file, reader, SemanticRpcClient.NOOP);
     }
 }

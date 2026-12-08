@@ -60,8 +60,14 @@ class ByidTreeService {
     fun boundDocumentCount(): Int = bindings.size
 
     companion object {
+        /** 容器未注册 applicationService 时的 fallback（测试/轻量环境）。 */
+        private val FALLBACK = ByidTreeService()
+
         @JvmStatic
-        fun getInstance(): ByidTreeService =
-            ApplicationManager.getApplication().getService(ByidTreeService::class.java)
+        fun getInstance(): ByidTreeService = try {
+            ApplicationManager.getApplication().getService(ByidTreeService::class.java) ?: FALLBACK
+        } catch (t: Throwable) {
+            FALLBACK
+        }
     }
 }

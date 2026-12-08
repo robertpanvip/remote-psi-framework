@@ -28,19 +28,13 @@ echo "===== 1. Go emitbuild 产构建协议 ====="
 (cd "$ROOT/runtime-go" && go run ./cmd/emitbuild "$SRC") > "$PROTO" || exit 1
 head -12 "$PROTO"
 
-echo "===== 2a. 编译 main Kotlin（nativeast + byId 链）到 ctest ====="
-mkdir -p "$OUT/ctest"
-JAVA_HOME="$JDK" "$KC" -jvm-target 21 -cp "$CP" -d "$OUT/ctest" \
-  "$HERE"/src/main/kotlin/dev/remotepsi/nativeast/*.kt \
-  "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByIdCommandServer.kt \
-  "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByidTreeService.kt \
-  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiHandleRegistry.kt \
-  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiByIdService.kt \
-  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/RealPsiByIdExecutor.kt 2>&1 | head -50
-[ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+echo "===== 2a. 编译 main 全量（硬切后统一，复用 build_main_kotlin.sh）====="
+(cd "$HERE" && bash build_main_kotlin.sh) > "$ART/native-main-build.log" 2>&1 || { tail -30 "$ART/native-main-build.log"; exit 1; }
+tail -1 "$ART/native-main-build.log"
 
 echo "===== 2b. 编译探针测试 ====="
-"$JDK/bin/javac" -cp "$CP:$OUT/ctest:$KSTD" -d "$OUT/ctest" \
+mkdir -p "$OUT/ctest"
+"$JDK/bin/javac" -cp "$CP:$OUT/main:$KSTD" -d "$OUT/ctest" \
   "$HERE/src/test/java/org/intellij/sdk/language/NativeAstBuilderProbeTest.java" 2>&1 | head -40
 [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 
@@ -65,17 +59,23 @@ for m in sun.awt java.awt java.awt.event javax.swing javax.swing.text sun.awt.im
          java.math java.util.zip java.net java.lang.management javax.security.auth java.security jdk.internal.ref; do
   JAVA_OPTS+=("--add-opens=java.base/$m=ALL-UNNAMED")
 done
+PLUGINS="$ART/native-plugins"
+rm -rf "$PLUGINS" && mkdir -p "$PLUGINS"
+for d in "$SDK/plugins"/*; do
+  [ "$(basename "$d")" = "remotepsi-runtime" ] && continue
+  ln -s "$d" "$PLUGINS/$(basename "$d")"
+done
 JAVA_OPTS+=(
   -Didea.platform.prefix=Idea
   -Didea.home.path="$SDK"
   -Didea.config.path="$ART/idea-test-config-262"
   -Didea.system.path="$ART/idea-test-system-262"
-  -Didea.plugins.path="$SDK/plugins"
+  -Didea.plugins.path="$PLUGINS"
   -Didea.log.path="$ART/idea-test-log-262"
   -Drpsi.native.build.protocol="$PROTO"
 )
 ARGFILE="$OUT/native-ast-args.txt"
-printf -- '-cp "%s"\n' "$CP:$OUT/ctest:$KSTD" > "$ARGFILE"
+printf -- '-cp "%s"\n' "$CP:$OUT/main:$OUT/ctest:$KSTD" > "$ARGFILE"
 "$JDK/bin/java" "@$ARGFILE" "${JAVA_OPTS[@]}" \
   org.junit.runner.JUnitCore org.intellij.sdk.language.NativeAstBuilderProbeTest > "$ART/native-ast-junit.log" 2>&1
 grep -E '\[NATIVE-AST\]|AssertionFailed|ComparisonFailure|FAILURES|Tests run|OK \(|Time:|^[0-9]+\)|SEVERE|Exception' "$ART/native-ast-junit.log" | head -80

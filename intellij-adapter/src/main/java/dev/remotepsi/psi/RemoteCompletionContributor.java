@@ -19,16 +19,13 @@ public final class RemoteCompletionContributor extends CompletionContributor {
     public void fillCompletionVariants(@NotNull CompletionParameters parameters,
                                        @NotNull CompletionResultSet result) {
         PsiFile file = parameters.getOriginalFile();
-        if (!(file instanceof RemotePsiFile remoteFile)) return;
-        RemotePsiFactory factory = remoteFile.getFactory();
-        if (factory == null) return;
-        SnapshotReader snapshot = factory.getSnapshot();
-        SemanticRpcClient rpc = factory.getRpc();
+        RemotePsiContext ctx = RemotePsiContext.ofFile(file);
+        if (ctx == null) return;
+        SemanticRpcClient rpc = ctx.getRpc();
         if (rpc == null) return;
-        String uri = remoteFile.getVirtualFile() == null
-                ? remoteFile.getName() : remoteFile.getVirtualFile().getUrl();
+        String uri = file.getVirtualFile() == null ? file.getName() : file.getVirtualFile().getUrl();
         SemanticRpcClient.CompletionItem[] items = rpc.complete(
-                snapshot.snapshotId, snapshot.documentVersion,
+                ctx.getSnapshotId(), ctx.getDocumentVersion(),
                 parameters.getOffset(), uri);
         for (SemanticRpcClient.CompletionItem item : items) {
             result.addElement(LookupElementBuilder.create(item.label)

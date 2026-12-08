@@ -40,6 +40,11 @@ class BuildProtocol private constructor(
     @JvmField val events: List<BuildEvent>
 ) {
     companion object {
+        /** 直接从内存模型构造（SnapshotTreeBuilder 用；绕过文本协议编解码）。 */
+        @JvmStatic
+        fun create(src: String, tokens: List<ProtocolToken>, events: List<BuildEvent>): BuildProtocol =
+            BuildProtocol(src, tokens, events)
+
         @JvmStatic
         fun parse(text: String): BuildProtocol {
             var src: String? = null

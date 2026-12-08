@@ -47,10 +47,8 @@ JAVA_HOME="$JDK" "$KC" -jvm-target 21 -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
 
 echo "===== 2b. compile Java tests against Kotlin classes ====="
 "$JDK/bin/javac" -cp "$CP:$OUT/cmain:$OUT/ctest:$KOTLIN_STDLIB" -d "$OUT/ctest" \
-  "$HERE"/src/test/java/org/intellij/sdk/language/*.java \
-  "$HERE"/src/test/java/org/intellij/sdk/language/psi/*.java \
-  "$HERE"/src/test/java/org/intellij/sdk/language/semantic/*.java \
-  "$HERE"/src/test/java/org/intellij/sdk/language/toml/*.java 2>&1 | head -40 || exit 1
+  $(find "$HERE"/src/test/java/org/intellij/sdk/language -name '*.java' \
+      ! -name 'HardcutProductionProbeTest.java' ! -name 'NativeAstBuilderProbeTest.java') 2>&1 | head -40 || exit 1
 
 echo "===== 3. run PoC on IDEA 2026.2 ====="
 cd "$ART"
