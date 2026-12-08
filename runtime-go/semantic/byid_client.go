@@ -125,6 +125,185 @@ func (c *ByIdClient) CallElementType(id uint64) (uint64, error) {
 	return ids[0], nil
 }
 
+// ── PSI API 覆盖矩阵补齐（docs/20 §9 批次 1–5）──────────────────────────
+// 通用便捷封装：所有方法返回纯整数（id / int / bool / [start,end] / id[]）。
+
+// callOne 发一条命令并取第一个 u64 槽（id / 标量 / bool 用）。
+func (c *ByIdClient) callOne(op ByIdOp, args ...uint64) (uint64, error) {
+	status, ids, err := c.Call(op, args...)
+	if err != nil || status != 0 || len(ids) == 0 {
+		return ByIdNull, err
+	}
+	return ids[0], nil
+}
+
+// callBool 取 bool 槽（1=true, 0=false）。
+func (c *ByIdClient) callBool(op ByIdOp, args ...uint64) (bool, error) {
+	v, err := c.callOne(op, args...)
+	return v == 1, err
+}
+
+// callRange 取两个 u64 槽（TextRange）。
+func (c *ByIdClient) callRange(op ByIdOp, args ...uint64) (uint64, uint64, error) {
+	status, ids, err := c.Call(op, args...)
+	if err != nil || status != 0 || len(ids) < 2 {
+		return 0, 0, err
+	}
+	return ids[0], ids[1], nil
+}
+
+// callIds 取 id 列表。
+func (c *ByIdClient) callIds(op ByIdOp, args ...uint64) ([]uint64, error) {
+	status, ids, err := c.Call(op, args...)
+	if err != nil || status != 0 {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// 批次 1：标量导航。
+func (c *ByIdClient) CallFindElementByIdAt(id, offset uint64) (uint64, error) {
+	return c.callOne(OpFindElementByIdAtById, id, offset)
+}
+func (c *ByIdClient) CallFindReferenceAt(id, offset uint64) (uint64, error) {
+	return c.callOne(OpFindReferenceAtById, id, offset)
+}
+func (c *ByIdClient) CallTextRangeInParent(id uint64) (uint64, uint64, error) {
+	return c.callRange(OpGetTextRangeInParentById, id)
+}
+func (c *ByIdClient) CallStartOffsetInParent(id uint64) (uint64, error) {
+	return c.callOne(OpGetStartOffsetInParentById, id)
+}
+func (c *ByIdClient) CallTextLength(id uint64) (uint64, error) {
+	return c.callOne(OpGetTextLengthById, id)
+}
+func (c *ByIdClient) CallTextOffset(id uint64) (uint64, error) {
+	return c.callOne(OpGetTextOffsetById, id)
+}
+
+// 批次 2：元素关系。
+func (c *ByIdClient) CallNavigationElement(id uint64) (uint64, error) {
+	return c.callOne(OpGetNavigationElementById, id)
+}
+func (c *ByIdClient) CallOriginalElement(id uint64) (uint64, error) {
+	return c.callOne(OpGetOriginalElementById, id)
+}
+func (c *ByIdClient) CallContext(id uint64) (uint64, error) {
+	return c.callOne(OpGetContextById, id)
+}
+func (c *ByIdClient) CallIsEquivalentTo(id, other uint64) (bool, error) {
+	return c.callBool(OpIsEquivalentToById, id, other)
+}
+func (c *ByIdClient) CallIsValid(id uint64) (bool, error) {
+	return c.callBool(OpIsValidById, id)
+}
+func (c *ByIdClient) CallIsPhysical(id uint64) (bool, error) {
+	return c.callBool(OpIsPhysicalById, id)
+}
+func (c *ByIdClient) CallIsWritable(id uint64) (bool, error) {
+	return c.callBool(OpIsWritableById, id)
+}
+func (c *ByIdClient) CallTextContains(id, charCode uint64) (bool, error) {
+	return c.callBool(OpTextContainsById, id, charCode)
+}
+
+// 批次 3：PsiReference 属性。
+func (c *ByIdClient) CallReferenceElement(id uint64) (uint64, error) {
+	return c.callOne(OpGetReferenceElementById, id)
+}
+func (c *ByIdClient) CallRangeInElement(id uint64) (uint64, uint64, error) {
+	return c.callRange(OpGetRangeInElementById, id)
+}
+func (c *ByIdClient) CallAbsoluteRange(id uint64) (uint64, uint64, error) {
+	return c.callRange(OpGetAbsoluteRangeById, id)
+}
+func (c *ByIdClient) CallIsSoft(id uint64) (bool, error) {
+	return c.callBool(OpIsSoftById, id)
+}
+
+// 批次 4：PsiTreeUtil 核心。
+func (c *ByIdClient) CallFindChildOfType(id, typeID uint64) (uint64, error) {
+	return c.callOne(OpFindChildOfTypeById, id, typeID)
+}
+func (c *ByIdClient) CallChildrenOfType(id, typeID uint64) ([]uint64, error) {
+	return c.callIds(OpGetChildrenOfTypeById, id, typeID)
+}
+func (c *ByIdClient) CallFindChildrenOfAnyType(id uint64, typeIDs ...uint64) ([]uint64, error) {
+	return c.callIds(OpFindChildrenOfAnyTypeById, append([]uint64{id}, typeIDs...)...)
+}
+func (c *ByIdClient) CallCountChildrenOfType(id, typeID uint64) (uint64, error) {
+	return c.callOne(OpCountChildrenOfTypeById, id, typeID)
+}
+func (c *ByIdClient) CallInstanceOf(id, typeID uint64) (bool, error) {
+	return c.callBool(OpInstanceOfById, id, typeID)
+}
+func (c *ByIdClient) CallParentOfType(id, typeID uint64, strict bool) (uint64, error) {
+	var s uint64
+	if strict {
+		s = 1
+	}
+	return c.callOne(OpGetParentOfTypeById, id, typeID, s)
+}
+func (c *ByIdClient) CallNonStrictParentOfType(id, typeID uint64) (uint64, error) {
+	return c.callOne(OpGetNonStrictParentOfTypeById, id, typeID)
+}
+func (c *ByIdClient) CallTopmostParentOfType(id, typeID uint64) (uint64, error) {
+	return c.callOne(OpGetTopmostParentOfTypeById, id, typeID)
+}
+func (c *ByIdClient) CallContextOfType(id, typeID uint64, strict bool) (uint64, error) {
+	var s uint64
+	if strict {
+		s = 1
+	}
+	return c.callOne(OpGetContextOfTypeById, id, typeID, s)
+}
+func (c *ByIdClient) CallTreeWalkUp(id, typeID uint64) ([]uint64, error) {
+	return c.callIds(OpTreeWalkUpById, id, typeID)
+}
+func (c *ByIdClient) CallDeepestFirst(id uint64) (uint64, error) {
+	return c.callOne(OpGetDeepestFirstById, id)
+}
+func (c *ByIdClient) CallDeepestLast(id uint64) (uint64, error) {
+	return c.callOne(OpGetDeepestLastById, id)
+}
+func (c *ByIdClient) CallIsAncestor(ancestor, descendant uint64, strict bool) (bool, error) {
+	var s uint64
+	if strict {
+		s = 1
+	}
+	return c.callBool(OpIsAncestorById, ancestor, descendant, s)
+}
+func (c *ByIdClient) CallDepth(ancestor, descendant uint64) (uint64, error) {
+	return c.callOne(OpGetDepthById, ancestor, descendant)
+}
+func (c *ByIdClient) CallCommonContext(idA, idB uint64) (uint64, error) {
+	return c.callOne(OpFindCommonContextById, idA, idB)
+}
+func (c *ByIdClient) CallFindElementOfClassAtOffset(file, offset, typeID uint64, strict bool) (uint64, error) {
+	var s uint64
+	if strict {
+		s = 1
+	}
+	return c.callOne(OpFindElementOfClassAtOffsetById, file, offset, typeID, s)
+}
+
+// 批次 5：PsiTreeUtil 扩展。
+func (c *ByIdClient) CallNextLeaf(id uint64) (uint64, error) {
+	return c.callOne(OpNextLeafById, id)
+}
+func (c *ByIdClient) CallPrevLeaf(id uint64) (uint64, error) {
+	return c.callOne(OpPrevLeafById, id)
+}
+func (c *ByIdClient) CallNextCodeLeaf(id uint64) (uint64, error) {
+	return c.callOne(OpNextCodeLeafById, id)
+}
+func (c *ByIdClient) CallNextVisibleLeaf(id uint64) (uint64, error) {
+	return c.callOne(OpNextVisibleLeafById, id)
+}
+func (c *ByIdClient) CallCollectElements(id uint64) ([]uint64, error) {
+	return c.callIds(OpCollectElementsById, id)
+}
+
 // CallBatch 一次往返发送多条子命令，返回每条子命令的 [status, ids]。
 // 摊薄跨进程次数：N 条命令从 N 次环往返降为 1 次。
 func (c *ByIdClient) CallBatch(subRequests [][]byte) ([][2][]uint64, error) {

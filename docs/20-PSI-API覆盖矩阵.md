@@ -171,3 +171,35 @@
 - **方案 B**：复用已有 Go `ProjectIndex` 投影索引（`docs/10 §6.8`），偏离原归属但收益最大。
 
 建议 A 为主、B 为可选加速层。此问题独立于"补齐方法集"，可并行推进。
+
+## 11. 批次 1–5 实施完成（2026-12-11）
+
+5 批已全部落地，byId 协议从 14 个 op 扩到 **53 个 op**。三层全打通：
+`Op 常量` → `ByIdExecutor 接口默认方法（假表兼容）` → `dispatch when` →
+`RealPsiByIdExecutor（nodeId↔index 转换）` → `PsiByIdService（index 空间实现）` →
+Go `ByIdOp 常量 + ByIdClient 便捷方法`。纯整数边界不变。
+
+| 批次 | op | 方法（byId） |
+|---|---|---|
+| 1 标量导航 | 15–20 | `findElementByIdAtById` / `findReferenceElementByIdAtById` / `getTextRangeInParentById` / `getStartOffsetInParentById` / `getTextLengthById` / `getTextOffsetById` |
+| 2 元素关系 | 21–28 | `getNavigationElementById` / `getOriginalElementById` / `getContextById` / `isEquivalentToById` / `isValidById` / `isPhysicalById` / `isWritableById` / `textContainsById` |
+| 3 PsiReference | 29–32 | `getReferenceElementById` / `getRangeInElementById` / `getAbsoluteRangeById` / `isSoftById` |
+| 4 PsiTreeUtil 核心 | 33–48 | `findChildOfTypeById` / `getChildrenOfTypeById` / `findChildrenOfAnyTypeById` / `countChildrenOfTypeById` / `instanceOfById` / `getParentOfTypeById` / `getNonStrictParentOfTypeById` / `getTopmostParentOfTypeById` / `getContextOfTypeById` / `treeWalkUpById` / `getDeepestFirstById` / `getDeepestLastById` / `isAncestorById` / `getDepthById` / `findCommonContextById` / `findElementOfClassAtOffsetById` |
+| 5 PsiTreeUtil 扩展 | 49–53 | `nextLeafById` / `prevLeafById` / `nextCodeLeafById` / `nextVisibleLeafById` / `collectElementsById` |
+
+**编码约定**（纯整数响应帧 `[status][count][u64...]`）：
+- bool → 单槽 1/0；int 标量 → 单 u64；TextRange → 两槽 [start,end]；id/元素 → nodeId；id[] → nodeId[]。
+- `findChildrenOfAnyTypeById` 的可变 typeId 列表用 `args[1..]`（首槽是元素 id）。
+- `strict` 参数用 0/1 传入。
+- typeId 过滤类按硬切树 elementType `"TYPE_<id>"` 数字匹配（原生 wrapper 元素无语言子类，无法按 `Class<T>` 匹配）。
+
+**实测验收**（`run_psi_api_verify.sh`，IDEA 2026.2 + JDK25）：
+- `PsiApiAlignmentTest`（Simple 原生树，批次 1–3 + 批次 4–5 非 typeId 方法）：4/4 通过，与真实 PSI 直调逐项对拍。
+- `PsiApiTypeFilterTest`（生产 Snapshot 树，真实数字 typeId）：通过，`findChildOfType`/`parentOfType`/`countChildrenOfType`/`treeWalkUp`/`findElementOfClassAtOffset` 等在 FUNCTION(2)/IDENTIFIER(7) 上验证。
+- 全量回归：Go 全绿；byId 16/16；硬切 2/2；跨进程真实树 6/6；语义生态全绿。
+
+**更新后覆盖口径**：PsiElement 通用只读层 🔵 可对齐方法已从"待补"变为"已补"；
+`PsiTreeUtil` 常用只读工具（findChild/parentOfType/deepest/ancestor/depth/commonContext/leaf/collect）
+已补齐。仍不入协议的：字符串类（getText/getName/getCanonicalText，Snapshot 本地读）、
+宿主对象类（getProject/getManager/getLanguage/visitor）、写操作（add/delete/replace/setName，走 RPC/换代）。
+`getReferencesById` 的全树 O(n) 扫描性能短板仍在（§10），与本次方法集补齐正交。

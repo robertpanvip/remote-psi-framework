@@ -52,6 +52,55 @@ class ByIdCommandServer private constructor(
         const val GET_TEXT_RANGE_BY_ID = 13
         /** getElementTypeIdById(id) -> typeId（TYPE_<id> 数字部分）。 */
         const val GET_ELEMENT_TYPE_BY_ID = 14
+
+        // ── 批次 1：标量导航（docs/20 §9）─────────────────────────────────
+        const val FIND_ELEMENT_AT_BY_ID = 15            // (id, offsetUtf16) -> id
+        const val FIND_REFERENCE_AT_BY_ID = 16          // (id, offsetUtf16) -> id
+        const val GET_TEXT_RANGE_IN_PARENT_BY_ID = 17   // (id) -> [start,end]
+        const val GET_START_OFFSET_IN_PARENT_BY_ID = 18 // (id) -> int
+        const val GET_TEXT_LENGTH_BY_ID = 19            // (id) -> int
+        const val GET_TEXT_OFFSET_BY_ID = 20            // (id) -> int
+
+        // ── 批次 2：元素关系 ──────────────────────────────────────────────
+        const val GET_NAVIGATION_ELEMENT_BY_ID = 21     // (id) -> id
+        const val GET_ORIGINAL_ELEMENT_BY_ID = 22       // (id) -> id
+        const val GET_CONTEXT_BY_ID = 23                // (id) -> id
+        const val IS_EQUIVALENT_TO_BY_ID = 24           // (id, otherId) -> bool
+        const val IS_VALID_BY_ID = 25                   // (id) -> bool
+        const val IS_PHYSICAL_BY_ID = 26                // (id) -> bool
+        const val IS_WRITABLE_BY_ID = 27                // (id) -> bool
+        const val TEXT_CONTAINS_BY_ID = 28              // (id, charCode) -> bool
+
+        // ── 批次 3：PsiReference 属性 ─────────────────────────────────────
+        const val GET_REFERENCE_ELEMENT_BY_ID = 29      // (id) -> id
+        const val GET_RANGE_IN_ELEMENT_BY_ID = 30       // (id) -> [start,end]
+        const val GET_ABSOLUTE_RANGE_BY_ID = 31         // (id) -> [start,end]
+        const val IS_SOFT_BY_ID = 32                    // (id) -> bool
+
+        // ── 批次 4：PsiTreeUtil 核心 ──────────────────────────────────────
+        const val FIND_CHILD_OF_TYPE_BY_ID = 33         // (id, typeId) -> id
+        const val GET_CHILDREN_OF_TYPE_BY_ID = 34       // (id, typeId) -> id[]
+        const val FIND_CHILDREN_OF_ANY_TYPE_BY_ID = 35  // (id, typeId...) -> id[]
+        const val COUNT_CHILDREN_OF_TYPE_BY_ID = 36     // (id, typeId) -> int
+        const val INSTANCE_OF_BY_ID = 37                // (id, typeId) -> bool
+        const val GET_PARENT_OF_TYPE_BY_ID = 38         // (id, typeId, strict) -> id
+        const val GET_NON_STRICT_PARENT_OF_TYPE_BY_ID = 39 // (id, typeId) -> id
+        const val GET_TOPMOST_PARENT_OF_TYPE_BY_ID = 40 // (id, typeId) -> id
+        const val GET_CONTEXT_OF_TYPE_BY_ID = 41        // (id, typeId, strict) -> id
+        const val TREE_WALK_UP_BY_ID = 42               // (id, typeId) -> id[]
+        const val GET_DEEPEST_FIRST_BY_ID = 43          // (id) -> id
+        const val GET_DEEPEST_LAST_BY_ID = 44           // (id) -> id
+        const val IS_ANCESTOR_BY_ID = 45                // (ancestorId, descendantId, strict) -> bool
+        const val GET_DEPTH_BY_ID = 46                  // (ancestorId, descendantId) -> int
+        const val FIND_COMMON_CONTEXT_BY_ID = 47        // (idA, idB) -> id
+        const val FIND_ELEMENT_OF_CLASS_AT_OFFSET_BY_ID = 48 // (fileId, offset, typeId, strict) -> id
+
+        // ── 批次 5：PsiTreeUtil 扩展 ──────────────────────────────────────
+        const val NEXT_LEAF_BY_ID = 49                  // (id) -> id
+        const val PREV_LEAF_BY_ID = 50                  // (id) -> id
+        const val NEXT_CODE_LEAF_BY_ID = 51             // (id) -> id
+        const val NEXT_VISIBLE_LEAF_BY_ID = 52          // (id) -> id
+        const val COLLECT_ELEMENTS_BY_ID = 53           // (id) -> id[]
     }
 
     /** PSI 执行器：入参/返回全是 long id；由调用方在 IDEA 读锁内实现。 */
@@ -88,6 +137,57 @@ class ByIdCommandServer private constructor(
 
         /** getElementTypeById(id) -> 协议 typeId（TYPE_<id> 的数字部分）；非该格式 -1。默认 -1。 */
         fun getElementTypeIdById(id: Long): Long = -1L
+
+        // ── 批次 1：标量导航（默认 -1 / 空，假表兼容）─────────────────────
+        fun findElementByIdAtById(id: Long, offset: Int): Long = -1L
+        fun findReferenceElementByIdAtById(id: Long, offset: Int): Long = -1L
+        fun getTextRangeInParentById(id: Long): IntArray = intArrayOf(-1, -1)
+        fun getStartOffsetInParentById(id: Long): Int = -1
+        fun getTextLengthById(id: Long): Int = -1
+        fun getTextOffsetById(id: Long): Int = -1
+
+        // ── 批次 2：元素关系 ──────────────────────────────────────────────
+        fun getNavigationElementById(id: Long): Long = -1L
+        fun getOriginalElementById(id: Long): Long = -1L
+        fun getContextById(id: Long): Long = -1L
+        fun isEquivalentToById(id: Long, otherId: Long): Boolean = false
+        fun isValidById(id: Long): Boolean = false
+        fun isPhysicalById(id: Long): Boolean = false
+        fun isWritableById(id: Long): Boolean = false
+        fun textContainsById(id: Long, ch: Long): Boolean = false
+
+        // ── 批次 3：PsiReference 属性 ─────────────────────────────────────
+        fun getReferenceElementById(id: Long): Long = -1L
+        fun getRangeInElementById(id: Long): IntArray = intArrayOf(-1, -1)
+        fun getAbsoluteRangeById(id: Long): IntArray = intArrayOf(-1, -1)
+        fun isSoftById(id: Long): Boolean = false
+
+        // ── 批次 4：PsiTreeUtil 核心 ──────────────────────────────────────
+        fun findChildOfTypeById(id: Long, typeId: Long): Long = -1L
+        fun getChildrenOfTypeById(id: Long, typeId: Long): LongArray = LongArray(0)
+        fun findChildrenOfAnyTypeById(id: Long, typeIds: LongArray): LongArray = LongArray(0)
+        fun countChildrenOfTypeById(id: Long, typeId: Long): Int = 0
+        fun instanceOfById(id: Long, typeId: Long): Boolean = false
+        fun getParentOfTypeById(id: Long, typeId: Long, strict: Boolean): Long = -1L
+        fun getNonStrictParentOfTypeById(id: Long, typeId: Long): Long = -1L
+        fun getTopmostParentOfTypeById(id: Long, typeId: Long): Long = -1L
+        fun getContextOfTypeById(id: Long, typeId: Long, strict: Boolean): Long = -1L
+        fun treeWalkUpById(id: Long, typeId: Long): LongArray = LongArray(0)
+        fun getDeepestFirstById(id: Long): Long = -1L
+        fun getDeepestLastById(id: Long): Long = -1L
+        fun isAncestorById(ancestorId: Long, descendantId: Long, strict: Boolean): Boolean = false
+        fun getDepthById(ancestorId: Long, descendantId: Long): Int = -1
+        fun findCommonContextById(aId: Long, bId: Long): Long = -1L
+        fun findElementOfClassAtOffsetById(
+            fileId: Long, offset: Int, typeId: Long, strict: Boolean
+        ): Long = -1L
+
+        // ── 批次 5：PsiTreeUtil 扩展 ──────────────────────────────────────
+        fun nextLeafById(id: Long): Long = -1L
+        fun prevLeafById(id: Long): Long = -1L
+        fun nextCodeLeafById(id: Long): Long = -1L
+        fun nextVisibleLeafById(id: Long): Long = -1L
+        fun collectElementsById(id: Long): LongArray = LongArray(0)
 
         /**
          * 批量读锁外提：默认直接执行 body（假表/无 IDEA 环境不受影响）。
@@ -179,6 +279,9 @@ class ByIdCommandServer private constructor(
 
         private fun one(id: Long): LongArray = longArrayOf(id)
 
+        /** bool -> 单 u64 槽（1/0），统一 bool 类 op 的编码。 */
+        private fun bool(value: Boolean): Long = if (value) 1L else 0L
+
         /** 响应帧：[u32 status][u32 count][u64 id]... */
         private fun encode(status: Int, ids: LongArray): ByteArray {
             val b = ByteBuffer.allocate(8 + 8 * ids.size).order(ByteOrder.LITTLE_ENDIAN)
@@ -231,6 +334,63 @@ class ByIdCommandServer private constructor(
                         longArrayOf(r[0].toLong(), r[1].toLong())
                     }
                     Op.GET_ELEMENT_TYPE_BY_ID -> one(executor.getElementTypeIdById(args[0]))
+
+                    // ── 批次 1：标量导航 ──────────────────────────────────
+                    Op.FIND_ELEMENT_AT_BY_ID -> one(executor.findElementByIdAtById(args[0], args[1].toInt()))
+                    Op.FIND_REFERENCE_AT_BY_ID -> one(executor.findReferenceElementByIdAtById(args[0], args[1].toInt()))
+                    Op.GET_TEXT_RANGE_IN_PARENT_BY_ID -> {
+                        val r = executor.getTextRangeInParentById(args[0]); longArrayOf(r[0].toLong(), r[1].toLong())
+                    }
+                    Op.GET_START_OFFSET_IN_PARENT_BY_ID -> one(executor.getStartOffsetInParentById(args[0]).toLong())
+                    Op.GET_TEXT_LENGTH_BY_ID -> one(executor.getTextLengthById(args[0]).toLong())
+                    Op.GET_TEXT_OFFSET_BY_ID -> one(executor.getTextOffsetById(args[0]).toLong())
+
+                    // ── 批次 2：元素关系 ──────────────────────────────────
+                    Op.GET_NAVIGATION_ELEMENT_BY_ID -> one(executor.getNavigationElementById(args[0]))
+                    Op.GET_ORIGINAL_ELEMENT_BY_ID -> one(executor.getOriginalElementById(args[0]))
+                    Op.GET_CONTEXT_BY_ID -> one(executor.getContextById(args[0]))
+                    Op.IS_EQUIVALENT_TO_BY_ID -> one(bool(executor.isEquivalentToById(args[0], args[1])))
+                    Op.IS_VALID_BY_ID -> one(bool(executor.isValidById(args[0])))
+                    Op.IS_PHYSICAL_BY_ID -> one(bool(executor.isPhysicalById(args[0])))
+                    Op.IS_WRITABLE_BY_ID -> one(bool(executor.isWritableById(args[0])))
+                    Op.TEXT_CONTAINS_BY_ID -> one(bool(executor.textContainsById(args[0], args[1])))
+
+                    // ── 批次 3：PsiReference 属性 ─────────────────────────
+                    Op.GET_REFERENCE_ELEMENT_BY_ID -> one(executor.getReferenceElementById(args[0]))
+                    Op.GET_RANGE_IN_ELEMENT_BY_ID -> {
+                        val r = executor.getRangeInElementById(args[0]); longArrayOf(r[0].toLong(), r[1].toLong())
+                    }
+                    Op.GET_ABSOLUTE_RANGE_BY_ID -> {
+                        val r = executor.getAbsoluteRangeById(args[0]); longArrayOf(r[0].toLong(), r[1].toLong())
+                    }
+                    Op.IS_SOFT_BY_ID -> one(bool(executor.isSoftById(args[0])))
+
+                    // ── 批次 4：PsiTreeUtil 核心 ──────────────────────────
+                    Op.FIND_CHILD_OF_TYPE_BY_ID -> one(executor.findChildOfTypeById(args[0], args[1]))
+                    Op.GET_CHILDREN_OF_TYPE_BY_ID -> executor.getChildrenOfTypeById(args[0], args[1])
+                    Op.FIND_CHILDREN_OF_ANY_TYPE_BY_ID -> executor.findChildrenOfAnyTypeById(args[0], args.copyOfRange(1, args.size))
+                    Op.COUNT_CHILDREN_OF_TYPE_BY_ID -> one(executor.countChildrenOfTypeById(args[0], args[1]).toLong())
+                    Op.INSTANCE_OF_BY_ID -> one(bool(executor.instanceOfById(args[0], args[1])))
+                    Op.GET_PARENT_OF_TYPE_BY_ID -> one(executor.getParentOfTypeById(args[0], args[1], args[2] != 0L))
+                    Op.GET_NON_STRICT_PARENT_OF_TYPE_BY_ID -> one(executor.getNonStrictParentOfTypeById(args[0], args[1]))
+                    Op.GET_TOPMOST_PARENT_OF_TYPE_BY_ID -> one(executor.getTopmostParentOfTypeById(args[0], args[1]))
+                    Op.GET_CONTEXT_OF_TYPE_BY_ID -> one(executor.getContextOfTypeById(args[0], args[1], args[2] != 0L))
+                    Op.TREE_WALK_UP_BY_ID -> executor.treeWalkUpById(args[0], args[1])
+                    Op.GET_DEEPEST_FIRST_BY_ID -> one(executor.getDeepestFirstById(args[0]))
+                    Op.GET_DEEPEST_LAST_BY_ID -> one(executor.getDeepestLastById(args[0]))
+                    Op.IS_ANCESTOR_BY_ID -> one(bool(executor.isAncestorById(args[0], args[1], args[2] != 0L)))
+                    Op.GET_DEPTH_BY_ID -> one(executor.getDepthById(args[0], args[1]).toLong())
+                    Op.FIND_COMMON_CONTEXT_BY_ID -> one(executor.findCommonContextById(args[0], args[1]))
+                    Op.FIND_ELEMENT_OF_CLASS_AT_OFFSET_BY_ID ->
+                        one(executor.findElementOfClassAtOffsetById(args[0], args[1].toInt(), args[2], args[3] != 0L))
+
+                    // ── 批次 5：PsiTreeUtil 扩展 ──────────────────────────
+                    Op.NEXT_LEAF_BY_ID -> one(executor.nextLeafById(args[0]))
+                    Op.PREV_LEAF_BY_ID -> one(executor.prevLeafById(args[0]))
+                    Op.NEXT_CODE_LEAF_BY_ID -> one(executor.nextCodeLeafById(args[0]))
+                    Op.NEXT_VISIBLE_LEAF_BY_ID -> one(executor.nextVisibleLeafById(args[0]))
+                    Op.COLLECT_ELEMENTS_BY_ID -> executor.collectElementsById(args[0])
+
                     else -> return encode(1, LongArray(0))
                 }
             } catch (t: Throwable) {

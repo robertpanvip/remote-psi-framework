@@ -46,6 +46,55 @@ const (
 	// 标量辅助（纯整数，可进环）：文本/名称等字符串由 Go 本地 Snapshot 读取，不进协议。
 	OpGetTextRangeById    ByIdOp = 13 // -> [startUtf16, endUtf16]（两个 u64 槽）
 	OpGetElementTypeById  ByIdOp = 14 // -> typeId（TYPE_<id> 的数字部分）
+
+	// ── 批次 1：标量导航（docs/20 §9）─────────────────────────────────────
+	OpFindElementByIdAtById          ByIdOp = 15 // (id, offset) -> id
+	OpFindReferenceAtById            ByIdOp = 16 // (id, offset) -> id
+	OpGetTextRangeInParentById       ByIdOp = 17 // (id) -> [start,end]
+	OpGetStartOffsetInParentById     ByIdOp = 18 // (id) -> int
+	OpGetTextLengthById              ByIdOp = 19 // (id) -> int
+	OpGetTextOffsetById              ByIdOp = 20 // (id) -> int
+
+	// ── 批次 2：元素关系 ──────────────────────────────────────────────────
+	OpGetNavigationElementById       ByIdOp = 21 // (id) -> id
+	OpGetOriginalElementById         ByIdOp = 22 // (id) -> id
+	OpGetContextById                 ByIdOp = 23 // (id) -> id
+	OpIsEquivalentToById             ByIdOp = 24 // (id, otherId) -> bool
+	OpIsValidById                    ByIdOp = 25 // (id) -> bool
+	OpIsPhysicalById                 ByIdOp = 26 // (id) -> bool
+	OpIsWritableById                 ByIdOp = 27 // (id) -> bool
+	OpTextContainsById               ByIdOp = 28 // (id, charCode) -> bool
+
+	// ── 批次 3：PsiReference 属性 ─────────────────────────────────────────
+	OpGetReferenceElementById        ByIdOp = 29 // (id) -> id
+	OpGetRangeInElementById          ByIdOp = 30 // (id) -> [start,end]
+	OpGetAbsoluteRangeById           ByIdOp = 31 // (id) -> [start,end]
+	OpIsSoftById                     ByIdOp = 32 // (id) -> bool
+
+	// ── 批次 4：PsiTreeUtil 核心 ──────────────────────────────────────────
+	OpFindChildOfTypeById            ByIdOp = 33 // (id, typeId) -> id
+	OpGetChildrenOfTypeById          ByIdOp = 34 // (id, typeId) -> id[]
+	OpFindChildrenOfAnyTypeById      ByIdOp = 35 // (id, typeId...) -> id[]
+	OpCountChildrenOfTypeById        ByIdOp = 36 // (id, typeId) -> int
+	OpInstanceOfById                 ByIdOp = 37 // (id, typeId) -> bool
+	OpGetParentOfTypeById            ByIdOp = 38 // (id, typeId, strict) -> id
+	OpGetNonStrictParentOfTypeById   ByIdOp = 39 // (id, typeId) -> id
+	OpGetTopmostParentOfTypeById     ByIdOp = 40 // (id, typeId) -> id
+	OpGetContextOfTypeById           ByIdOp = 41 // (id, typeId, strict) -> id
+	OpTreeWalkUpById                 ByIdOp = 42 // (id, typeId) -> id[]
+	OpGetDeepestFirstById            ByIdOp = 43 // (id) -> id
+	OpGetDeepestLastById             ByIdOp = 44 // (id) -> id
+	OpIsAncestorById                 ByIdOp = 45 // (ancestorId, descendantId, strict) -> bool
+	OpGetDepthById                   ByIdOp = 46 // (ancestorId, descendantId) -> int
+	OpFindCommonContextById          ByIdOp = 47 // (idA, idB) -> id
+	OpFindElementOfClassAtOffsetById ByIdOp = 48 // (fileId, offset, typeId, strict) -> id
+
+	// ── 批次 5：PsiTreeUtil 扩展 ──────────────────────────────────────────
+	OpNextLeafById                   ByIdOp = 49 // (id) -> id
+	OpPrevLeafById                   ByIdOp = 50 // (id) -> id
+	OpNextCodeLeafById               ByIdOp = 51 // (id) -> id
+	OpNextVisibleLeafById            ByIdOp = 52 // (id) -> id
+	OpCollectElementsById            ByIdOp = 53 // (id) -> id[]
 )
 
 // EncodeByIdBatch 把多条子请求打包成一个批量帧：

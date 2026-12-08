@@ -18,6 +18,7 @@ package org.intellij.sdk.language.semantic
 
 import com.intellij.openapi.util.TextRange
 import com.intellij.psi.PsiElement
+import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiNamedElement
 import com.intellij.psi.PsiReference
 import com.intellij.psi.util.PsiTreeUtil
@@ -147,4 +148,261 @@ class PsiByIdService @JvmOverloads constructor(
 
     /** PsiElement.getText() -> getTextById(id)。 */
     fun getTextById(id: Long): String = reg[id]?.text ?: ""
+
+    // ════════════════════════════════════════════════════════════════════════
+    // PSI API 覆盖矩阵补齐（docs/20 §9 批次 1–5）。全部 index 空间、纯整数。
+    // 命名严格「PSI 原名 + ById」。返回 PsiElement 处一律返回 id；
+    // bool/int 标量走 u64 槽；TextRange 走两个 u64 槽。
+    // ════════════════════════════════════════════════════════════════════════
+
+    // ── 批次 1：标量导航 ──────────────────────────────────────────────────
+
+    /** PsiElement.findElementAt(offset) -> findElementByIdAtById(id, offset)。offset 相对该元素。 */
+    fun findElementByIdAtById(id: Long, offset: Int): Long =
+        reg.idOf(reg[id]?.findElementAt(offset))
+
+    /** PsiElement.findReferenceAt(offset) -> 该偏移处引用所属元素的 id。 */
+    fun findReferenceElementByIdAtById(id: Long, offset: Int): Long {
+        val e = reg[id] ?: return PsiHandleRegistry.NULL_ID
+        // PSI 标准路径优先；注入式引用（测试 harness 手动构造）可能不走 findReferenceAt，
+        // 回退到 refsOf 中 range 覆盖 offset 的引用，保证语义一致。
+        val std = e.findReferenceAt(offset)
+        if (std != null) return reg.idOf(std.element)
+        for (ref in refsOf(e)) {
+            val r = ref.rangeInElement
+            if (offset >= r.startOffset && offset < r.endOffset) return reg.idOf(ref.element)
+        }
+        return PsiHandleRegistry.NULL_ID
+    }
+
+    /** PsiElement.getTextRangeInParent() -> [start,end]（相对父元素）。 */
+    fun getTextRangeInParentById(id: Long): IntArray {
+        val r = reg[id]?.textRangeInParent ?: return intArrayOf(-1, -1)
+        return intArrayOf(r.startOffset, r.endOffset)
+    }
+
+    /** PsiElement.getStartOffsetInParent() -> int。 */
+    fun getStartOffsetInParentById(id: Long): Int =
+        if (reg[id] == null) -1 else reg[id]!!.startOffsetInParent
+
+    /** PsiElement.getTextLength() -> int。 */
+    fun getTextLengthById(id: Long): Int = reg[id]?.textLength ?: -1
+
+    /** PsiElement.getTextOffset() -> int。 */
+    fun getTextOffsetById(id: Long): Int = reg[id]?.textOffset ?: -1
+
+    // ── 批次 2：元素关系 ──────────────────────────────────────────────────
+
+    /** PsiElement.getNavigationElement() -> id。 */
+    fun getNavigationElementById(id: Long): Long =
+        reg.idOf(reg[id]?.navigationElement)
+
+    /** PsiElement.getOriginalElement() -> id。 */
+    fun getOriginalElementById(id: Long): Long =
+        reg.idOf(reg[id]?.originalElement)
+
+    /** PsiElement.getContext() -> id。 */
+    fun getContextById(id: Long): Long = reg.idOf(reg[id]?.context)
+
+    /** PsiElement.isEquivalentTo(other) -> bool。 */
+    fun isEquivalentToById(id: Long, otherId: Long): Boolean {
+        val a = reg[id] ?: return false
+        val b = reg[otherId] ?: return false
+        return a.isEquivalentTo(b)
+    }
+
+    /** PsiElement.isValid() -> bool（原生树恒 true）。 */
+    fun isValidById(id: Long): Boolean = reg[id]?.isValid ?: false
+
+    /** PsiElement.isPhysical() -> bool（LightVirtualFile 测试树为 false，生产文件为 true）。 */
+    fun isPhysicalById(id: Long): Boolean = reg[id]?.isPhysical ?: false
+
+    /** PsiElement.isWritable() -> bool。 */
+    fun isWritableById(id: Long): Boolean = reg[id]?.isWritable ?: false
+
+    /** PsiElement.textContains(char) -> bool；char 以 u64 低位传入。 */
+    fun textContainsById(id: Long, ch: Long): Boolean =
+        reg[id]?.textContains(ch.toInt().toChar()) ?: false
+
+    // ── 批次 3：PsiReference 属性（对元素 id 取其首个引用） ──────────────
+
+    /** 元素 id 的第一个 PsiReference；无引用返回 null。 */
+    private fun firstRef(id: Long): PsiReference? = reg[id]?.let { refsOf(it).firstOrNull() }
+
+    /** PsiReference.getElement() -> 引用所属元素 id（即 owner）。 */
+    fun getReferenceElementById(id: Long): Long = reg.idOf(firstRef(id)?.element)
+
+    /** PsiReference.getRangeInElement() -> [start,end]（相对 owner）。 */
+    fun getRangeInElementById(id: Long): IntArray {
+        val r = firstRef(id)?.rangeInElement ?: return intArrayOf(-1, -1)
+        return intArrayOf(r.startOffset, r.endOffset)
+    }
+
+    /** PsiReference.getAbsoluteRange() -> [start,end]（相对文件）。 */
+    fun getAbsoluteRangeById(id: Long): IntArray {
+        val r = firstRef(id)?.absoluteRange ?: return intArrayOf(-1, -1)
+        return intArrayOf(r.startOffset, r.endOffset)
+    }
+
+    /** PsiReference.isSoft() -> bool。 */
+    fun isSoftById(id: Long): Boolean = firstRef(id)?.isSoft ?: false
+
+    // ── 批次 4–5：PsiTreeUtil 常用工具（按 typeId 数字过滤） ──────────────
+    // 硬切树的 elementType 名为 "TYPE_<id>"（生产 Snapshot TypeID），
+    // 无法按 Class<T> 匹配（原生 wrapper 元素无语言子类），故统一按 typeId 数字过滤。
+
+    /** 元素 index 的协议 typeId：TYPE_<id> 取数字；文件根含 FILE -> 1；否则 -1。 */
+    private fun typeIdOf(id: Long): Long {
+        val name = reg[id]?.node?.elementType?.toString() ?: return -1
+        if (name.startsWith("TYPE_")) return name.substring(5).toLongOrNull() ?: -1
+        if (name.contains("FILE", ignoreCase = true)) return 1
+        return -1
+    }
+
+    /** 递归收集所有后代 id（不含自身），走 O(1) 邻接缓存。 */
+    private fun collectDescendants(id: Long, out: MutableList<Long>) {
+        for (c in reg.childrenIds(id)) { out.add(c); collectDescendants(c, out) }
+    }
+
+    /** 后代（递归）中第一个 typeId 匹配者；findChildOfType/getChildOfType 语义。 */
+    fun findChildOfTypeById(id: Long, typeId: Long): Long {
+        val out = ArrayList<Long>(); collectDescendants(id, out)
+        for (c in out) if (typeIdOf(c) == typeId) return c
+        return PsiHandleRegistry.NULL_ID
+    }
+
+    /** 后代（递归）中全部 typeId 匹配者；getChildrenOfType/collectElementsOfType 语义。 */
+    fun getChildrenOfTypeById(id: Long, typeId: Long): LongArray {
+        val out = ArrayList<Long>(); collectDescendants(id, out)
+        val r = out.filter { typeIdOf(it) == typeId }
+        return LongArray(r.size) { r[it] }
+    }
+
+    /** 后代（递归）中 typeId 属于给定集合者；findChildrenOfAnyType 语义。 */
+    fun findChildrenOfAnyTypeById(id: Long, typeIds: LongArray): LongArray {
+        val set = typeIds.toHashSet()
+        val out = ArrayList<Long>(); collectDescendants(id, out)
+        val r = out.filter { typeIdOf(it) in set }
+        return LongArray(r.size) { r[it] }
+    }
+
+    /** 后代（递归）中 typeId 匹配者的数量；countChildrenOfType 语义。 */
+    fun countChildrenOfTypeById(id: Long, typeId: Long): Int {
+        val out = ArrayList<Long>(); collectDescendants(id, out)
+        return out.count { typeIdOf(it) == typeId }
+    }
+
+    /** 元素自身 typeId 是否等于给定值；instanceOf 语义。 */
+    fun instanceOfById(id: Long, typeId: Long): Boolean = typeIdOf(id) == typeId
+
+    /** 沿 parent 链向上找 typeId 匹配者；strict=true 从父开始，false 含自身。 */
+    fun getParentOfTypeById(id: Long, typeId: Long, strict: Boolean): Long {
+        var cur = if (strict) reg.parentId(id) else id
+        while (cur != PsiHandleRegistry.NULL_ID) {
+            if (typeIdOf(cur) == typeId) return cur
+            cur = reg.parentId(cur)
+        }
+        return PsiHandleRegistry.NULL_ID
+    }
+
+    /** getNonStrictParentOfType：含自身的向上查找。 */
+    fun getNonStrictParentOfTypeById(id: Long, typeId: Long): Long =
+        getParentOfTypeById(id, typeId, false)
+
+    /** getTopmostParentOfType：沿 parent 链最顶（离根最近）的匹配者。 */
+    fun getTopmostParentOfTypeById(id: Long, typeId: Long): Long {
+        var top = PsiHandleRegistry.NULL_ID
+        var cur = reg.parentId(id)
+        while (cur != PsiHandleRegistry.NULL_ID) {
+            if (typeIdOf(cur) == typeId) top = cur
+            cur = reg.parentId(cur)
+        }
+        return top
+    }
+
+    /** getContextOfType/getFirstContext：沿 context 链（原生树等价 parent 链）找匹配者。 */
+    fun getContextOfTypeById(id: Long, typeId: Long, strict: Boolean): Long =
+        getParentOfTypeById(id, typeId, strict)
+
+    /** treeWalkUp：沿 parent 链收集所有 typeId 匹配者（Processor 回调改为 id 列表）。 */
+    fun treeWalkUpById(id: Long, typeId: Long): LongArray {
+        val out = ArrayList<Long>()
+        var cur = id
+        while (cur != PsiHandleRegistry.NULL_ID) {
+            if (typeIdOf(cur) == typeId) out.add(cur)
+            cur = reg.parentId(cur)
+        }
+        return LongArray(out.size) { out[it] }
+    }
+
+    /** getDeepestFirst：沿 firstChild 链下钻到最深最左。 */
+    fun getDeepestFirstById(id: Long): Long {
+        var cur = id
+        while (true) {
+            val fc = reg.firstChildId(cur)
+            if (fc == PsiHandleRegistry.NULL_ID) return cur
+            cur = fc
+        }
+    }
+
+    /** getDeepestLast：沿 lastChild 链下钻到最深最右。 */
+    fun getDeepestLastById(id: Long): Long {
+        var cur = id
+        while (true) {
+            val lc = reg.lastChildId(cur)
+            if (lc == PsiHandleRegistry.NULL_ID) return cur
+            cur = lc
+        }
+    }
+
+    /** PsiTreeUtil.isAncestor(ancestor, descendant, strict) -> bool。 */
+    fun isAncestorById(ancestorId: Long, descendantId: Long, strict: Boolean): Boolean {
+        val a = reg[ancestorId] ?: return false
+        val d = reg[descendantId] ?: return false
+        return PsiTreeUtil.isAncestor(a, d, strict)
+    }
+
+    /** getDepth：descendant 相对 ancestor 的 parent 链深度；非祖先关系返回 -1。 */
+    fun getDepthById(ancestorId: Long, descendantId: Long): Int {
+        var cur = descendantId
+        var depth = 0
+        while (cur != PsiHandleRegistry.NULL_ID) {
+            if (cur == ancestorId) return depth
+            cur = reg.parentId(cur); depth++
+        }
+        return -1
+    }
+
+    /** findCommonContext：两元素的最近公共祖先 id。 */
+    fun findCommonContextById(aId: Long, bId: Long): Long {
+        val a = reg[aId] ?: return PsiHandleRegistry.NULL_ID
+        val b = reg[bId] ?: return PsiHandleRegistry.NULL_ID
+        return reg.idOf(PsiTreeUtil.findCommonContext(a, b))
+    }
+
+    /** findElementOfClassAtOffset：从 offset 处元素沿 parent 链找 typeId 匹配者。 */
+    fun findElementOfClassAtOffsetById(
+        fileId: Long, offset: Int, typeId: Long, strict: Boolean
+    ): Long {
+        val file = reg[fileId] as? PsiFile ?: return PsiHandleRegistry.NULL_ID
+        val at = file.findElementAt(offset) ?: return PsiHandleRegistry.NULL_ID
+        var cur = if (strict) reg.idOf(at) else reg.idOf(at)
+        while (cur != PsiHandleRegistry.NULL_ID) {
+            if (typeIdOf(cur) == typeId) return cur
+            cur = reg.parentId(cur)
+        }
+        return PsiHandleRegistry.NULL_ID
+    }
+
+    /** leaf 导航：PsiTreeUtil.nextLeaf/prevLeaf/nextCodeLeaf/nextVisibleLeaf。 */
+    fun nextLeafById(id: Long): Long = reg[id]?.let { reg.idOf(PsiTreeUtil.nextLeaf(it)) } ?: PsiHandleRegistry.NULL_ID
+    fun prevLeafById(id: Long): Long = reg[id]?.let { reg.idOf(PsiTreeUtil.prevLeaf(it)) } ?: PsiHandleRegistry.NULL_ID
+    fun nextCodeLeafById(id: Long): Long = reg[id]?.let { reg.idOf(PsiTreeUtil.nextCodeLeaf(it)) } ?: PsiHandleRegistry.NULL_ID
+    fun nextVisibleLeafById(id: Long): Long = reg[id]?.let { reg.idOf(PsiTreeUtil.nextVisibleLeaf(it)) } ?: PsiHandleRegistry.NULL_ID
+
+    /** collectElements：所有后代 id（不含自身）。 */
+    fun collectElementsById(id: Long): LongArray {
+        val out = ArrayList<Long>(); collectDescendants(id, out)
+        return LongArray(out.size) { out[it] }
+    }
 }

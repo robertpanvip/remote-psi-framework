@@ -165,6 +165,76 @@ class RealPsiByIdExecutor @JvmOverloads constructor(
         dev.remotepsi.psi.RemotePsiContext.typeIdOf(reg[toIndex(id)]).toLong()
     }
 
+    // ════════════════════════════════════════════════════════════════════════
+    // PSI API 覆盖矩阵补齐（docs/20 §9 批次 1–5）。
+    // id 参数与返回 element id 做 nodeId↔index 转换；offset/char/typeId/strict
+    // 是协议标量不转换；int/bool/range 标量直传。全部在 read{} 内。
+    // ════════════════════════════════════════════════════════════════════════
+
+    // ── 批次 1：标量导航 ──────────────────────────────────────────────────
+    override fun findElementByIdAtById(id: Long, offset: Int): Long =
+        read { toExternal(svc.findElementByIdAtById(toIndex(id), offset)) }
+    override fun findReferenceElementByIdAtById(id: Long, offset: Int): Long =
+        read { toExternal(svc.findReferenceElementByIdAtById(toIndex(id), offset)) }
+    override fun getTextRangeInParentById(id: Long): IntArray = read { svc.getTextRangeInParentById(toIndex(id)) }
+    override fun getStartOffsetInParentById(id: Long): Int = read { svc.getStartOffsetInParentById(toIndex(id)) }
+    override fun getTextLengthById(id: Long): Int = read { svc.getTextLengthById(toIndex(id)) }
+    override fun getTextOffsetById(id: Long): Int = read { svc.getTextOffsetById(toIndex(id)) }
+
+    // ── 批次 2：元素关系 ──────────────────────────────────────────────────
+    override fun getNavigationElementById(id: Long): Long = read { toExternal(svc.getNavigationElementById(toIndex(id))) }
+    override fun getOriginalElementById(id: Long): Long = read { toExternal(svc.getOriginalElementById(toIndex(id))) }
+    override fun getContextById(id: Long): Long = read { toExternal(svc.getContextById(toIndex(id))) }
+    override fun isEquivalentToById(id: Long, otherId: Long): Boolean =
+        read { svc.isEquivalentToById(toIndex(id), toIndex(otherId)) }
+    override fun isValidById(id: Long): Boolean = read { svc.isValidById(toIndex(id)) }
+    override fun isPhysicalById(id: Long): Boolean = read { svc.isPhysicalById(toIndex(id)) }
+    override fun isWritableById(id: Long): Boolean = read { svc.isWritableById(toIndex(id)) }
+    override fun textContainsById(id: Long, ch: Long): Boolean = read { svc.textContainsById(toIndex(id), ch) }
+
+    // ── 批次 3：PsiReference 属性 ─────────────────────────────────────────
+    override fun getReferenceElementById(id: Long): Long = read { toExternal(svc.getReferenceElementById(toIndex(id))) }
+    override fun getRangeInElementById(id: Long): IntArray = read { svc.getRangeInElementById(toIndex(id)) }
+    override fun getAbsoluteRangeById(id: Long): IntArray = read { svc.getAbsoluteRangeById(toIndex(id)) }
+    override fun isSoftById(id: Long): Boolean = read { svc.isSoftById(toIndex(id)) }
+
+    // ── 批次 4：PsiTreeUtil 核心（typeId 是协议标量，不转换）────────────────
+    override fun findChildOfTypeById(id: Long, typeId: Long): Long =
+        read { toExternal(svc.findChildOfTypeById(toIndex(id), typeId)) }
+    override fun getChildrenOfTypeById(id: Long, typeId: Long): LongArray =
+        read { toExternalArray(svc.getChildrenOfTypeById(toIndex(id), typeId)) }
+    override fun findChildrenOfAnyTypeById(id: Long, typeIds: LongArray): LongArray =
+        read { toExternalArray(svc.findChildrenOfAnyTypeById(toIndex(id), typeIds)) }
+    override fun countChildrenOfTypeById(id: Long, typeId: Long): Int = read { svc.countChildrenOfTypeById(toIndex(id), typeId) }
+    override fun instanceOfById(id: Long, typeId: Long): Boolean = read { svc.instanceOfById(toIndex(id), typeId) }
+    override fun getParentOfTypeById(id: Long, typeId: Long, strict: Boolean): Long =
+        read { toExternal(svc.getParentOfTypeById(toIndex(id), typeId, strict)) }
+    override fun getNonStrictParentOfTypeById(id: Long, typeId: Long): Long =
+        read { toExternal(svc.getNonStrictParentOfTypeById(toIndex(id), typeId)) }
+    override fun getTopmostParentOfTypeById(id: Long, typeId: Long): Long =
+        read { toExternal(svc.getTopmostParentOfTypeById(toIndex(id), typeId)) }
+    override fun getContextOfTypeById(id: Long, typeId: Long, strict: Boolean): Long =
+        read { toExternal(svc.getContextOfTypeById(toIndex(id), typeId, strict)) }
+    override fun treeWalkUpById(id: Long, typeId: Long): LongArray =
+        read { toExternalArray(svc.treeWalkUpById(toIndex(id), typeId)) }
+    override fun getDeepestFirstById(id: Long): Long = read { toExternal(svc.getDeepestFirstById(toIndex(id))) }
+    override fun getDeepestLastById(id: Long): Long = read { toExternal(svc.getDeepestLastById(toIndex(id))) }
+    override fun isAncestorById(ancestorId: Long, descendantId: Long, strict: Boolean): Boolean =
+        read { svc.isAncestorById(toIndex(ancestorId), toIndex(descendantId), strict) }
+    override fun getDepthById(ancestorId: Long, descendantId: Long): Int =
+        read { svc.getDepthById(toIndex(ancestorId), toIndex(descendantId)) }
+    override fun findCommonContextById(aId: Long, bId: Long): Long =
+        read { toExternal(svc.findCommonContextById(toIndex(aId), toIndex(bId))) }
+    override fun findElementOfClassAtOffsetById(fileId: Long, offset: Int, typeId: Long, strict: Boolean): Long =
+        read { toExternal(svc.findElementOfClassAtOffsetById(toIndex(fileId), offset, typeId, strict)) }
+
+    // ── 批次 5：PsiTreeUtil 扩展 ──────────────────────────────────────────
+    override fun nextLeafById(id: Long): Long = read { toExternal(svc.nextLeafById(toIndex(id))) }
+    override fun prevLeafById(id: Long): Long = read { toExternal(svc.prevLeafById(toIndex(id))) }
+    override fun nextCodeLeafById(id: Long): Long = read { toExternal(svc.nextCodeLeafById(toIndex(id))) }
+    override fun nextVisibleLeafById(id: Long): Long = read { toExternal(svc.nextVisibleLeafById(toIndex(id))) }
+    override fun collectElementsById(id: Long): LongArray = read { toExternalArray(svc.collectElementsById(toIndex(id))) }
+
     /** 把内部 index[] 映射为对外 nodeId[]。 */
     private fun toExternalArray(indices: LongArray): LongArray =
         LongArray(indices.size) { toExternal(indices[it]) }
