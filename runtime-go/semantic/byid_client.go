@@ -9,6 +9,7 @@
 package semantic
 
 import (
+	"encoding/binary"
 	"fmt"
 	"time"
 
@@ -104,4 +105,69 @@ func (c *ByIdClient) CallChildren(id uint64) ([]uint64, error) {
 		return nil, nil
 	}
 	return ids, nil
+}
+
+// CallTextRange 便捷封装：getTextRangeById(id) -> [startUtf16, endUtf16]。
+func (c *ByIdClient) CallTextRange(id uint64) (uint64, uint64, error) {
+	status, ids, err := c.Call(OpGetTextRangeById, id)
+	if err != nil || status != 0 || len(ids) < 2 {
+		return 0, 0, err
+	}
+	return ids[0], ids[1], nil
+}
+
+// CallElementType 便捷封装：getElementTypeIdById(id) -> typeId。
+func (c *ByIdClient) CallElementType(id uint64) (uint64, error) {
+	status, ids, err := c.Call(OpGetElementTypeById, id)
+	if err != nil || status != 0 || len(ids) < 1 {
+		return 0, err
+	}
+	return ids[0], nil
+}
+
+// CallBatch 一次往返发送多条子命令，返回每条子命令的 [status, ids]。
+// 摊薄跨进程次数：N 条命令从 N 次环往返降为 1 次。
+func (c *ByIdClient) CallBatch(subRequests [][]byte) ([][2][]uint64, error) {
+	reqID := c.next
+	c.next++
+	payload := EncodeByIdBatch(subRequests)
+	deadline := time.Now().Add(c.timeout)
+
+	for !c.req.TryWrite(reqID, payload) {
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("byId batch request ring full (timeout %s)", c.timeout)
+		}
+		time.Sleep(50 * time.Microsecond)
+	}
+	for {
+		id, respPayload, ok := c.resp.TryRead()
+		if ok && id == reqID {
+			// 响应是批量帧：[u32 status][u32 byteLen][子响应...]
+			if len(respPayload) < 8 {
+				return nil, fmt.Errorf("byId batch response too short")
+			}
+			if binary.LittleEndian.Uint32(respPayload[0:4]) != 0 {
+				return nil, fmt.Errorf("byId batch response status != 0")
+			}
+			subBytes, err := DecodeByBatchResponse(respPayload)
+			if err != nil {
+				return nil, err
+			}
+			out := make([][2][]uint64, len(subBytes))
+			for i, sb := range subBytes {
+				st, ids, err := DecodeByIdResponse(sb)
+				if err != nil {
+					return nil, fmt.Errorf("batch sub %d: %w", i, err)
+				}
+				statusIDs := make([]uint64, 1, len(ids)+1)
+				statusIDs[0] = uint64(st)
+				out[i] = [2][]uint64{statusIDs, ids}
+			}
+			return out, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, fmt.Errorf("byId batch response timeout (requestId=%d, %s)", reqID, c.timeout)
+		}
+		time.Sleep(50 * time.Microsecond)
+	}
 }

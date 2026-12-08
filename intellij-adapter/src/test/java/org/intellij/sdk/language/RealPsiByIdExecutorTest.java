@@ -188,6 +188,64 @@ public class RealPsiByIdExecutorTest extends BasePlatformTestCase {
         System.out.println("[REAL-EXEC] OK parentId O(1): 50k calls in " + ms + "ms (n=" + n + ", sum=" + sum + ")");
     }
 
+    /** 批量命令：一次请求带多条 op，结果与逐条单命令一致（docs/17 §9-5）。 */
+    public void testBatchDispatchMatchesSingle() throws Exception {
+        load();
+        long root = 0L;
+        // 三条子命令：getChildren(root), getFirstChild(root), getParent(firstChild)
+        byte[] c1 = ByIdCommandServer.encodeRequest(ByIdCommandServer.Op.GET_CHILDREN_BY_ID, root);
+        byte[] c2 = ByIdCommandServer.encodeRequest(ByIdCommandServer.Op.GET_FIRST_CHILD_BY_ID, root);
+        byte[] batch = encodeBatch(c1, c2);
+        byte[] resp = server.dispatch(batch);
+        assertEquals("batch status 0", 0, ByIdCommandServer.responseStatus(resp));
+
+        byte[][] subs = decodeBatch(resp);
+        assertEquals("two sub responses", 2, subs.length);
+        // 子响应 1 = getChildren(root)
+        long[] kids = ByIdCommandServer.decodeStatus(subs[0]);
+        long[] kidsSingle = ByIdCommandServer.decodeStatus(cmd(ByIdCommandServer.Op.GET_CHILDREN_BY_ID, root));
+        assertEquals("batch children count == single", kidsSingle.length, kids.length);
+        for (int i = 0; i < kids.length; i++) assertEquals("batch child == single", kidsSingle[i], kids[i]);
+        // 子响应 2 = getFirstChild(root)
+        long firstBatch = ByIdCommandServer.decodeStatus(subs[1])[0];
+        long firstSingle = one(ByIdCommandServer.Op.GET_FIRST_CHILD_BY_ID, root);
+        assertEquals("batch firstChild == single", firstSingle, firstBatch);
+        System.out.println("[REAL-EXEC] OK batch: 2 sub-commands match singles");
+    }
+
+    /** 编码批量请求：[op=BATCH][argc=0][subCount][len][pad][bytes]... */
+    private static byte[] encodeBatch(byte[]... subs) {
+        int size = 16;
+        for (byte[] s : subs) size += 8 + s.length + ((8 - s.length % 8) % 8);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(size).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putInt(0, ByIdCommandServer.Op.BATCH);
+        b.putInt(4, 0);
+        b.putInt(8, subs.length);
+        int off = 16;
+        for (byte[] s : subs) {
+            int pad = (8 - s.length % 8) % 8;
+            b.putInt(off, s.length); b.putInt(off + 4, pad); off += 8;
+            System.arraycopy(s, 0, b.array(), off, s.length);
+            off += s.length + pad;
+        }
+        return b.array();
+    }
+
+    /** 解批量响应：[status][subCount][len][pad][bytes]... */
+    private static byte[][] decodeBatch(byte[] resp) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(resp).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int count = b.getInt(4);
+        byte[][] out = new byte[count][];
+        int off = 8;
+        for (int i = 0; i < count; i++) {
+            int len = b.getInt(off), pad = b.getInt(off + 4); off += 8;
+            out[i] = new byte[len];
+            System.arraycopy(resp, off, out[i], 0, len);
+            off += len + pad;
+        }
+        return out;
+    }
+
     /** 4. 读锁：真实 executor 的每次 byId 调用都在 IDEA 读锁内（假表无此约束）。 */
     public void testReadLockEnforced() throws Exception {
         load();

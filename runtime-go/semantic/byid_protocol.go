@@ -37,7 +37,125 @@ const (
 	OpResolveById               ByIdOp = 9  // resolveById(id) -> id
 	OpGetReferencesById         ByIdOp = 10 // getReferencesById(id) -> id[]
 	OpIsReferenceToById         ByIdOp = 11 // isReferenceToById(id, targetId) -> bool (status)
+
+	// OpBatch 批量命令：一次请求携带多条子命令，摊薄跨进程往返次数。
+	// 子命令/子响应复用单帧编解码（EncodeByIdRequest/EncodeByIdResponse），
+	// 外层只加长度前缀——整条消息仍是纯整数、8 字节对齐。
+	OpBatch ByIdOp = 12
+
+	// 标量辅助（纯整数，可进环）：文本/名称等字符串由 Go 本地 Snapshot 读取，不进协议。
+	OpGetTextRangeById    ByIdOp = 13 // -> [startUtf16, endUtf16]（两个 u64 槽）
+	OpGetElementTypeById  ByIdOp = 14 // -> typeId（TYPE_<id> 的数字部分）
 )
+
+// EncodeByIdBatch 把多条子请求打包成一个批量帧：
+//
+//	[u32 op=OpBatch][u32 argc=0][u32 subCount][u32 byteLen1][bytes1]...[u32 byteLenN][bytesN]
+//
+// argc 复用为保留位（写 0），解码器据此区分批量帧与单帧。
+func EncodeByIdBatch(subRequests [][]byte) []byte {
+	size := 16 // op + argc + subCount
+	for _, r := range subRequests {
+		size += 8 + len(r)
+	}
+	b := make([]byte, size)
+	binary.LittleEndian.PutUint32(b[0:4], uint32(OpBatch))
+	binary.LittleEndian.PutUint32(b[4:8], 0) // argc 保留位
+	binary.LittleEndian.PutUint32(b[8:12], uint32(len(subRequests)))
+	off := 16
+	for _, r := range subRequests {
+		binary.LittleEndian.PutUint32(b[off:off+4], uint32(len(r)))
+		off += 4
+		// 4 字节对齐填充：保证后续子帧起始 8 字节对齐。
+		pad := (8 - (len(r) % 8)) % 8
+		binary.LittleEndian.PutUint32(b[off:off+4], uint32(pad))
+		off += 4
+		copy(b[off:off+len(r)], r)
+		off += len(r) + pad
+	}
+	return b[:off]
+}
+
+// DecodeByIdBatch 解出批量帧里的子请求字节（每条可直接喂 DecodeByIdRequest）。
+func DecodeByIdBatch(b []byte) ([][]byte, error) {
+	if len(b) < 16 {
+		return nil, fmt.Errorf("byId batch too short: %d", len(b))
+	}
+	if ByIdOp(binary.LittleEndian.Uint32(b[0:4])) != OpBatch {
+		return nil, fmt.Errorf("not a byId batch frame")
+	}
+	count := int(binary.LittleEndian.Uint32(b[8:12]))
+	off := 16
+	out := make([][]byte, 0, count)
+	for i := 0; i < count; i++ {
+		if off+8 > len(b) {
+			return nil, fmt.Errorf("byId batch truncated at sub %d", i)
+		}
+		n := int(binary.LittleEndian.Uint32(b[off : off+4]))
+		pad := int(binary.LittleEndian.Uint32(b[off+4 : off+8]))
+		off += 8
+		if n < 0 || off+n+pad > len(b) {
+			return nil, fmt.Errorf("byId batch sub %d len=%d pad=%d exceeds %d", i, n, pad, len(b))
+		}
+		out = append(out, b[off:off+n])
+		off += n + pad
+	}
+	return out, nil
+}
+
+// IsByIdBatch 判断一帧是否为批量帧（op==OpBatch 且 argc 保留位为 0）。
+func IsByIdBatch(b []byte) bool {
+	return len(b) >= 8 && ByIdOp(binary.LittleEndian.Uint32(b[0:4])) == OpBatch
+}
+
+// EncodeByIdBatchResponse 打包多条子响应：
+//
+//	[u32 status=0][u32 subCount][每个子响应: u32 byteLen + u32 pad + bytes]
+//
+// 子响应复用 EncodeByIdResponse 的输出。
+func EncodeByIdBatchResponse(subResponses [][]byte) []byte {
+	size := 8
+	for _, r := range subResponses {
+		size += 8 + len(r) + (8-len(r)%8)%8
+	}
+	b := make([]byte, size)
+	binary.LittleEndian.PutUint32(b[0:4], 0) // 整体 status
+	binary.LittleEndian.PutUint32(b[4:8], uint32(len(subResponses)))
+	off := 8
+	for _, r := range subResponses {
+		pad := (8 - (len(r) % 8)) % 8
+		binary.LittleEndian.PutUint32(b[off:off+4], uint32(len(r)))
+		binary.LittleEndian.PutUint32(b[off+4:off+8], uint32(pad))
+		off += 8
+		copy(b[off:off+len(r)], r)
+		off += len(r) + pad
+	}
+	return b[:off]
+}
+
+// DecodeByBatchResponse 解出批量响应里的子响应字节。
+func DecodeByBatchResponse(b []byte) ([][]byte, error) {
+	if len(b) < 8 {
+		return nil, fmt.Errorf("byId batch response too short: %d", len(b))
+	}
+	count := int(binary.LittleEndian.Uint32(b[4:8]))
+	off := 8
+	out := make([][]byte, 0, count)
+	for i := 0; i < count; i++ {
+		if off+8 > len(b) {
+			return nil, fmt.Errorf("byId batch response truncated at sub %d", i)
+		}
+		n := int(binary.LittleEndian.Uint32(b[off : off+4]))
+		pad := int(binary.LittleEndian.Uint32(b[off+4 : off+8]))
+		off += 8
+		if n < 0 || off+n+pad > len(b) {
+			return nil, fmt.Errorf("byId batch response sub %d len=%d pad=%d exceeds %d", i, n, pad, len(b))
+		}
+		out = append(out, b[off:off+n])
+		off += n + pad
+	}
+	return out, nil
+}
 
 // ByIdNull 是空句柄，与 Java PsiHandleRegistry.NULL_ID 一致。
 const ByIdNull uint64 = ^uint64(0)

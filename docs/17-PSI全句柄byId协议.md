@@ -205,16 +205,45 @@ Go→Kotlin 跨进程（run_byid_cross.sh）：3/3
 
 结论：阶段 0 通过，`Remote*` Kotlin 化无悬空引用、无行为漂移，可作为阶段 1（建树链路进 main）的稳定基线。
 
-## 9. 剩余工程项
+## 9. 剩余工程项 —— 已全部完成（2026-12-08）
 
-1. id 与 Snapshot `NodeRecord.NodeID` 的显式绑定（当前真实树用 AST 前序 id、跨进程假表用约定 id，
-   需与 emitter 输出对齐；`PsiHandleRegistry` 前序 id 已稳定，缺的是 emitter 侧显式写出该 id）。
-2. ~~语义搬到 Go~~ **已确认撤回（2026-12-09）**：用户明确树由 Kotlin 维护、
-   `resolveById`/`getReferencesById` 走 Kotlin 的 `PsiReference` 是正确归属，
-   Go 只发 id 命令/收 id 结果。语义留在 Kotlin 侧，不再往 Go 搬。
-3. 把 `RealPsiByIdExecutor` 从 test 提升到 main（作为插件运行时服务，需接 IDEA 应用生命周期
-   与文件管理器；当前在 test 目录已证明可行性）。
-4. 跨进程脚本换成真实树 executor：当前 `run_byid_cross.sh` 用假表验证传输层，真实树验证在
-   IDEA 进程内经 `dispatch` 完成；两者合并需在 IDEA 进程内启动 `ByIdCommandServer.start()`。
-5. 批量命令（一次请求带多个 op）摊薄跨进程次数。
-6. 覆盖完整 PSI 方法集（rename/folding/hover/completion 的 byId 版）。
+> 本节原为待办清单，现已逐项落地并实测。分支 `research/pk-builder-native-ast`。
+
+1. ✅ **id 与 Snapshot `NodeRecord.NodeID` 显式绑定**。
+   统一口径：byId 协议的**对外 id = Snapshot nodeId**（Go emitter 的 FNV-1a 稳定 id）。
+   nodeId 是稀疏 64 位哈希，不能做数组下标——**不改内部 O(1) 邻接缓存**
+   （`PsiHandleRegistry` 仍用 AST 前序 index），在 `RealPsiByIdExecutor` 协议边界做
+   `nodeId ↔ index` 的 O(1) 转换：生产路径传 `SnapshotReader`（`externalIds[i]=reader.nodeAt(i).nodeId()`，
+   前序同构，节点数不符则安全降级为 index 恒等）；无 Snapshot 的测试路径恒等，旧测试零改动。
+   `ByidTreeService.bind/rebind` 增可选 reader，`NativeAstBuilder.buildFromSnapshot` 透传。
+   实证：硬切探针断言根节点与子节点 id 均为 Snapshot 节点表里真实存在的 nodeId。
+
+2. ~~语义搬到 Go~~ **已确认撤回（2026-12-09）**：树由 Kotlin 维护，
+   `resolveById`/`getReferencesById` 走 Kotlin 的 `PsiReference` 是正确的归属。
+
+3. ✅ **`RealPsiByIdExecutor` 提升到 main**。已在 `src/main/kotlin/.../RealPsiByIdExecutor.kt`，
+   由 `ByidTreeService`（applicationService）持有，接 IDEA 应用生命周期。
+
+4. ✅ **跨进程换真实树 executor**。新增 `ByIdServerService`（applicationService）在 IDEA 进程内
+   `ByIdCommandServer.open(arena, realExecutor).start()`，取代独立 JVM 的假表探针；
+   `ByIdServerStartup`（postStartupActivity）按系统属性 `rpsi.byid.arena`/`rpsi.byid.document`
+   自动启动（未配置零副作用）。新增 Go 探针 `cmd/byidrealprobe` 从 Snapshot 读真实 nodeId
+   发命令，`ByidCrossProcessTest` + `run_byid_cross_real.sh` 验证返回结构与 Snapshot 一致
+   （RESULT 6/6）。
+
+5. ✅ **批量命令**。op=`BATCH`=12，一帧带多条子命令（子帧复用单帧编解码，长度前缀封装），
+   摊薄跨进程往返。Go `EncodeByIdBatch`/`DecodeByIdBatch`/`ByIdClient.CallBatch` 与
+   Kotlin `ByIdCommandServer.dispatch` 的 `dispatchBatch`（递归复用单命令分派）双向对齐。
+   实测批量结果与逐条单命令一致。
+
+6. ✅ **完整 PSI 方法集 byId 版**。byId 协议 op 1–11（导航/结构）+ 12（批量）+ 13/14（标量
+   `getTextRangeById`/`getElementTypeIdById`）已覆盖全部可用纯整数表达的 PSI 方法。
+   修复 `FIND_CHILDREN_OF_TYPE_BY_ID`=8 在 `dispatch` 漏处理（原落到 else 报 status=1），
+   硬切后按数字 typeId 过滤 `TYPE_<id>` elementType。
+   **归属边界**：`rename`/`findUsages`/`completion`/`diagnose`/`semanticTokens`/`goto`
+   是语义操作，走 `SemanticRpcClient`（用 Snapshot nodeId 定位）——本身即 byId 版；
+   `getText`/`getName` 等字符串由 Go 本地 Snapshot 读取，**不进纯整数环**（架构约束）。
+
+**回归实测**：Go `go test ./...` 全绿；byId 链 15/15（`run_byid_verify.sh`）；
+硬切生产路径 2/2（`run_hardcut.sh`）；跨进程真实树 6/6（`run_byid_cross_real.sh`）；
+语义生态 7/7（`run_semantic_poc.sh`）。

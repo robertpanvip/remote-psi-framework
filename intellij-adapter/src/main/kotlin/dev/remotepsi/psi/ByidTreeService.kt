@@ -13,6 +13,7 @@ package dev.remotepsi.psi
 
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.psi.PsiFile
+import dev.remotepsi.reader.SnapshotReader
 import org.intellij.sdk.language.semantic.RealPsiByIdExecutor
 import java.util.concurrent.ConcurrentHashMap
 
@@ -27,16 +28,24 @@ class ByidTreeService {
 
     private val bindings = ConcurrentHashMap<Long, Binding>()
 
-    /** 绑定一棵真实 PSI 树，返回根节点 id（固定 0）。换代时旧绑定直接被替换。 */
+    /**
+     * 绑定一棵真实 PSI 树，返回根节点对外 id。
+     * 传 reader 时 byId 协议的 id 统一为 Snapshot NodeID（生产路径）；
+     * 不传时退化为 AST 前序 index（无 Snapshot 的测试/协议建树路径）。
+     * 换代时旧绑定直接被替换。
+     */
+    @JvmOverloads
     @Synchronized
-    fun bind(documentId: Long, file: PsiFile): Long {
-        val exec = RealPsiByIdExecutor(file) // 默认引用来源：IDEA contributor，零语言代码
+    fun bind(documentId: Long, file: PsiFile, reader: SnapshotReader? = null): Long {
+        val exec = RealPsiByIdExecutor(file, reader = reader) // 默认引用来源：IDEA contributor，零语言代码
         bindings[documentId] = Binding(exec, ByIdCommandServer.forDispatch(exec))
         return exec.boundRootId()
     }
 
     /** PSI 换代：重新绑定新树（旧 PSI 对象仍指向旧 Snapshot，此处只换当前入口）。 */
-    fun rebind(documentId: Long, file: PsiFile): Long = bind(documentId, file)
+    @JvmOverloads
+    fun rebind(documentId: Long, file: PsiFile, reader: SnapshotReader? = null): Long =
+        bind(documentId, file, reader)
 
     /** 解绑（文档关闭/快照释放时）。 */
     @Synchronized

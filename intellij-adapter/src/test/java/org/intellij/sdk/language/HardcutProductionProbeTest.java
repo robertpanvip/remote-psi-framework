@@ -39,6 +39,55 @@ public class HardcutProductionProbeTest extends BasePlatformTestCase {
         }
     }
 
+    /**
+     * 6. id 统一（docs/17 §9-1）：生产路径 byId 命令收发的 id 必须是 Snapshot
+     * NodeRecord.NodeID（FNV 稳定 id），不是 AST 前序 index。通过 ByidTreeService.dispatch
+     * 发纯整数帧，验证返回的每个 id 都能在 Snapshot 节点表按 nodeId 查到。
+     */
+    public void testByIdUsesSnapshotNodeIds() throws Exception {
+        SnapshotReader reader = openSnapshot();
+        LightVirtualFile vf = new LightVirtualFile("doc-" + DOC + ".rpsi",
+                RemoteFileType.INSTANCE, "");
+        RemotePsiBridge bridge = RemotePsiBridge.get(getProject());
+        try {
+            bridge.bind(vf, reader, SemanticRpcClient.NOOP);
+            new RemoteFileViewProviderFactory().createFileViewProvider(
+                    vf, RemoteLanguage.getInstance("RemotePSI", "remote-engine"),
+                    PsiManager.getInstance(getProject()), false);
+
+            long rootNodeId = reader.root().nodeId();
+            assertFalse("root nodeId is not -1", rootNodeId == -1L);
+
+            // getChildrenById(rootNodeId) -> 子节点 id[]（应为 Snapshot nodeId）。
+            byte[] resp = ByidTreeService.getInstance().dispatch(
+                    DOC, ByIdCommandServer.encodeRequest(ByIdCommandServer.Op.GET_CHILDREN_BY_ID, rootNodeId));
+            assertEquals("status 0", 0, ByIdCommandServer.responseStatus(resp));
+            long[] kids = ByIdCommandServer.decodeStatus(resp);
+            assertTrue("root has children", kids.length > 0);
+
+            // 每个孩子 id 必须是 Snapshot 里真实存在的 nodeId（而非 0..n-1 index）。
+            for (long kid : kids) {
+                assertFalse("child id is not -1", kid == -1L);
+                assertNotNull("child id resolves as Snapshot nodeId " + kid,
+                        reader.getNode(kid));
+            }
+            // getParentById(child) 回到 root nodeId。
+            for (long kid : kids) {
+                byte[] p = ByidTreeService.getInstance().dispatch(
+                        DOC, ByIdCommandServer.encodeRequest(ByIdCommandServer.Op.GET_PARENT_BY_ID, kid));
+                long[] one = ByIdCommandServer.decodeStatus(p);
+                assertEquals("parent is root nodeId", rootNodeId, one[0]);
+            }
+            // 若 id 是 index，则 index 0 通常恰为 root nodeId 之外的哈希——这里 kids 全命中 getNode 即证明是 nodeId。
+            System.out.println("[HARDCUT] OK byId uses Snapshot nodeId: root=" + rootNodeId
+                    + " children=" + kids.length + " all resolvable in node table");
+        } finally {
+            bridge.unbind(vf);
+            ByidTreeService.getInstance().unbind(DOC);
+            reader.close();
+        }
+    }
+
     private void runProbe() throws Exception {
         SnapshotReader reader = openSnapshot();
         LightVirtualFile vf = new LightVirtualFile("doc-" + DOC + ".rpsi",

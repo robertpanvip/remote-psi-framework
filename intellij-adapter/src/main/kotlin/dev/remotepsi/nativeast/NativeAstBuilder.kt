@@ -151,7 +151,7 @@ class NativeAstBuilder {
         treeService: ByidTreeService, fileName: String = "native.rpsi"
     ): NativeBuildResult {
         val protocol = SnapshotTreeBuilder.toProtocol(reader)
-        return buildAndBind(project, documentId, protocol, treeService, fileName)
+        return buildAndBind(project, documentId, protocol, treeService, fileName, reader)
     }
 
     /** 纯建树（不绑定）：供 FileViewProvider 复用，协议对象 → 原生 PsiFile。 */
@@ -179,7 +179,8 @@ class NativeAstBuilder {
     /** 建树 + 分配 id + 绑定 byId 服务。 */
     private fun buildAndBind(
         project: Project, documentId: Long, protocol: BuildProtocol,
-        treeService: ByidTreeService, fileName: String
+        treeService: ByidTreeService, fileName: String,
+        reader: dev.remotepsi.reader.SnapshotReader? = null
     ): NativeBuildResult {
         val built = buildTreeDetailed(project, protocol, fileName)
         val psiFile = built.psiFile
@@ -190,8 +191,8 @@ class NativeAstBuilder {
             reg.indexTree(psiFile)
             reg.size()
         }
-        // 绑定 byId 服务：executor 内部对真实树做 AST 前序 id 绑定（根 id 固定 0）。
-        val rootId = treeService.bind(documentId, psiFile)
+        // 绑定 byId 服务：传 reader 时对外 id 统一为 Snapshot nodeId；无 reader 时为前序 index。
+        val rootId = treeService.bind(documentId, psiFile, reader)
         return NativeBuildResult(documentId, rootId, nodeCount, built.mismatch, psiFile)
     }
 }

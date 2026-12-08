@@ -46,6 +46,12 @@ class ByIdCommandServer private constructor(
         const val RESOLVE_BY_ID = 9
         const val GET_REFERENCES_BY_ID = 10
         const val IS_REFERENCE_TO_BY_ID = 11
+        /** 批量命令：一次请求带多条子命令，摊薄跨进程往返。 */
+        const val BATCH = 12
+        /** getTextRangeById(id) -> [startUtf16, endUtf16]。 */
+        const val GET_TEXT_RANGE_BY_ID = 13
+        /** getElementTypeIdById(id) -> typeId（TYPE_<id> 数字部分）。 */
+        const val GET_ELEMENT_TYPE_BY_ID = 14
     }
 
     /** PSI 执行器：入参/返回全是 long id；由调用方在 IDEA 读锁内实现。 */
@@ -59,6 +65,18 @@ class ByIdCommandServer private constructor(
         fun getContainingFileById(id: Long): Long
         fun resolveById(id: Long): Long
         fun getReferencesById(id: Long): LongArray
+
+        /**
+         * findChildrenOfTypeById(id, typeId)：硬切后按数字 typeId 过滤 elementType
+         * ("TYPE_<id>")。默认实现返回空，保持旧 executor 源码兼容；真实实现见 RealPsiByIdExecutor。
+         */
+        fun findChildrenOfTypeIdById(id: Long, typeId: Long): LongArray = LongArray(0)
+
+        /** getTextRangeById(id) -> [startUtf16, endUtf16]，纯整数标量。默认空。 */
+        fun getTextRangeById(id: Long): IntArray = intArrayOf(-1, -1)
+
+        /** getElementTypeById(id) -> 协议 typeId（TYPE_<id> 的数字部分）；非该格式 -1。默认 -1。 */
+        fun getElementTypeIdById(id: Long): Long = -1L
     }
 
     companion object {
@@ -170,6 +188,7 @@ class ByIdCommandServer private constructor(
         if (payload.size < 8) return encode(1, LongArray(0))
         val f = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         val op = f.getInt(0)
+        if (op == Op.BATCH) return dispatchBatch(payload)
         val argc = f.getInt(4)
         if (argc < 0 || payload.size < 8 + 8 * argc) return encode(1, LongArray(0))
         val args = LongArray(argc)
@@ -185,15 +204,63 @@ class ByIdCommandServer private constructor(
                     Op.GET_NEXT_SIBLING_BY_ID -> one(executor.getNextSiblingById(args[0]))
                     Op.GET_PREV_SIBLING_BY_ID -> one(executor.getPrevSiblingById(args[0]))
                     Op.GET_CONTAINING_FILE_BY_ID -> one(executor.getContainingFileById(args[0]))
+                    Op.FIND_CHILDREN_OF_TYPE_BY_ID -> executor.findChildrenOfTypeIdById(args[0], args[1])
                     Op.RESOLVE_BY_ID -> one(executor.resolveById(args[0]))
                     Op.GET_REFERENCES_BY_ID -> executor.getReferencesById(args[0])
                     Op.IS_REFERENCE_TO_BY_ID -> one(if (executor.resolveById(args[0]) == args[1]) 1L else 0L)
+                    Op.GET_TEXT_RANGE_BY_ID -> {
+                        val r = executor.getTextRangeById(args[0])
+                        longArrayOf(r[0].toLong(), r[1].toLong())
+                    }
+                    Op.GET_ELEMENT_TYPE_BY_ID -> one(executor.getElementTypeIdById(args[0]))
                     else -> return encode(1, LongArray(0))
                 }
             } catch (t: Throwable) {
                 return encode(1, LongArray(0))
             }
         return encode(0, out)
+    }
+
+    /**
+     * 批量命令分发：与 Go EncodeByIdBatch/DecodeByIdBatch 帧格式一致。
+     * 请求：[u32 op=BATCH][u32 argc=0][u32 subCount][每子: u32 len][u32 pad][bytes]
+     * 响应：[u32 status=0][u32 subCount][每子: u32 len][u32 pad][bytes]
+     * 每条子帧递归走 [dispatch]，保证与单命令完全相同的 op 分派逻辑。
+     */
+    private fun dispatchBatch(payload: ByteArray): ByteArray {
+        if (payload.size < 16) return encode(1, LongArray(0))
+        val f = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val subCount = f.getInt(8)
+        if (subCount < 0) return encode(1, LongArray(0))
+        var off = 16
+        val subResponses = ArrayList<ByteArray>(subCount)
+        for (i in 0 until subCount) {
+            if (off + 8 > payload.size) return encode(1, LongArray(0))
+            val len = f.getInt(off)
+            val pad = f.getInt(off + 4)
+            off += 8
+            if (len < 0 || off + len + pad > payload.size) return encode(1, LongArray(0))
+            val sub = ByteArray(len)
+            System.arraycopy(payload, off, sub, 0, len)
+            off += len + pad
+            subResponses.add(dispatch(sub)) // 递归：子帧走完全相同的分派
+        }
+        // 打包响应：[u32 status=0][u32 subCount][每子: u32 len][u32 pad][bytes]
+        var size = 8
+        for (r in subResponses) size += 8 + r.size + ((8 - r.size % 8) % 8)
+        val out = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
+        out.putInt(0, 0)
+        out.putInt(4, subResponses.size)
+        var o = 8
+        for (r in subResponses) {
+            val pad = (8 - r.size % 8) % 8
+            out.putInt(o, r.size)
+            out.putInt(o + 4, pad)
+            o += 8
+            System.arraycopy(r, 0, out.array(), o, r.size)
+            o += r.size + pad
+        }
+        return out.array()
     }
 
     /** 启动后台轮询线程。 */

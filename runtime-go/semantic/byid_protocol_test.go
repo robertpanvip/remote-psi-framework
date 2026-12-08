@@ -108,3 +108,61 @@ func TestGoFacingByIdOnly(t *testing.T) {
 	}
 	t.Logf("Go-facing byId: valueId=4 -> declId=%d -> usages=%v (pure uint64)", resolved[0], usages)
 }
+
+func TestByIdBatchRoundTrip(t *testing.T) {
+	subs := [][]byte{
+		EncodeByIdRequest(OpGetParentById, []uint64{4}),
+		EncodeByIdRequest(OpGetChildrenById, []uint64{0}),
+		EncodeByIdRequest(OpGetFirstChildById, []uint64{0}),
+	}
+	batch := EncodeByIdBatch(subs)
+	if !IsByIdBatch(batch) {
+		t.Fatalf("batch not recognized")
+	}
+	if len(batch)%8 != 0 {
+		t.Fatalf("batch request not 8-byte aligned: %d", len(batch))
+	}
+	got, err := DecodeByIdBatch(batch)
+	if err != nil {
+		t.Fatalf("decode batch: %v", err)
+	}
+	if len(got) != len(subs) {
+		t.Fatalf("sub count: want %d got %d", len(subs), len(got))
+	}
+	for i := range subs {
+		op, args, err := DecodeByIdRequest(got[i])
+		if err != nil {
+			t.Fatalf("sub %d decode: %v", i, err)
+		}
+		wantOp, wantArgs, _ := DecodeByIdRequest(subs[i])
+		if op != wantOp || len(args) != len(wantArgs) {
+			t.Fatalf("sub %d mismatch: want (%d,%v) got (%d,%v)", i, wantOp, wantArgs, op, args)
+		}
+	}
+}
+
+func TestByIdBatchResponseRoundTrip(t *testing.T) {
+	subs := [][]byte{
+		EncodeByIdResponse(0, []uint64{6}),
+		EncodeByIdResponse(0, []uint64{1, 2, 3}),
+		EncodeByIdResponse(1, nil),
+	}
+	batch := EncodeByIdBatchResponse(subs)
+	got, err := DecodeByBatchResponse(batch)
+	if err != nil {
+		t.Fatalf("decode batch response: %v", err)
+	}
+	if len(got) != len(subs) {
+		t.Fatalf("sub count: want %d got %d", len(subs), len(got))
+	}
+	for i := range subs {
+		st, ids, err := DecodeByIdResponse(got[i])
+		if err != nil {
+			t.Fatalf("sub %d decode: %v", i, err)
+		}
+		wantSt, wantIDs, _ := DecodeByIdResponse(subs[i])
+		if st != wantSt || len(ids) != len(wantIDs) {
+			t.Fatalf("sub %d mismatch", i)
+		}
+	}
+}

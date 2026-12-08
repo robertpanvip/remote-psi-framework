@@ -37,16 +37,13 @@ echo "===== 2a. compile Kotlin (byId 链服务端已全面 Kotlin 化) ====="
 KC="$ART/idea-2026.2-full/plugins/Kotlin/kotlinc/bin/kotlinc"
 KOTLIN_STDLIB=$(ls "$ART/idea-2026.2-full/plugins/Kotlin/kotlinc/lib"/kotlin-stdlib.jar 2>/dev/null | head -1)
 mkdir -p "$OUT/ctest"
-JAVA_HOME="$JDK" "$KC" -jvm-target 21 -cp "$CP:$OUT/cmain" -d "$OUT/ctest" \
-  "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByIdCommandServer.kt \
-  "$HERE"/src/main/kotlin/dev/remotepsi/psi/ByidTreeService.kt \
-  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiHandleRegistry.kt \
-  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/PsiByIdService.kt \
-  "$HERE"/src/main/kotlin/org/intellij/sdk/language/semantic/RealPsiByIdExecutor.kt 2>&1 | head -40
-[ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+# id 统一后 byId 链依赖 SnapshotReader/RemotePsiContext/NativeTreeIndexer 等主代码，
+# 统一复用 build_main_kotlin.sh 的全量主代码输出（$OUT/main），避免逐个列举源导致级联缺失。
+(cd "$HERE" && bash build_main_kotlin.sh) > "$ART/semantic-build.log" 2>&1 || { tail -30 "$ART/semantic-build.log"; exit 1; }
+tail -1 "$ART/semantic-build.log"
 
 echo "===== 2b. compile Java tests against Kotlin classes ====="
-"$JDK/bin/javac" -cp "$CP:$OUT/cmain:$OUT/ctest:$KOTLIN_STDLIB" -d "$OUT/ctest" \
+"$JDK/bin/javac" -cp "$CP:$OUT/main:$OUT/ctest:$KOTLIN_STDLIB" -d "$OUT/ctest" \
   $(find "$HERE"/src/test/java/org/intellij/sdk/language -name '*.java' \
       ! -name 'HardcutProductionProbeTest.java' ! -name 'NativeAstBuilderProbeTest.java') 2>&1 | head -40 || exit 1
 
@@ -81,7 +78,7 @@ JAVA_OPTS+=(
   -Drpsi.native.build.protocol="$PROTO"
 )
 ARGFILE="$OUT/pk-poc-args.txt"
-printf -- '-cp "%s"\n' "$CP:$OUT/cmain:$OUT/ctest:$KOTLIN_STDLIB" > "$ARGFILE"
+printf -- '-cp "%s"\n' "$CP:$OUT/main:$OUT/ctest:$KOTLIN_STDLIB" > "$ARGFILE"
 "$JDK/bin/java" "@$ARGFILE" "${JAVA_OPTS[@]}" \
   org.junit.runner.JUnitCore $TEST_CLASSES > "$ART/pk-poc-junit.log" 2>&1
   grep -E '\[SEM\]|PK-POC|AssertionFailed|FAILURES|Tests run|OK \(|Time:|^[0-9]+\)|SEVERE' "$ART/pk-poc-junit.log" | head -80
