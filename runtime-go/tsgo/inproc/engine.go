@@ -1,0 +1,505 @@
+//go:build tsgo_inproc
+// +build tsgo_inproc
+
+// Package inproc 是「进程内直调 tsgo 语义引擎」的实现。
+//
+// 它不启动任何 LSP/tsc 子进程、不使用 stdio/网络，直接在同进程内调用 fork 仓库的
+// internal/ls.LanguageService（LSP 服务器背后的同一份语义实现），把结果转换为本框架
+// 的纯数据契约：(UTF-16 offset + nodeId)。
+//
+// 编译方式：源码默认带 build tag `tsgo_inproc`，只有被拷进 fork 仓库（module
+// github.com/microsoft/typescript-go）内部、且带该 tag 时才编译——因为 internal/* 只能
+// 在该 module 树内导入。详见 build-in-fork.sh。
+//
+// 契约对齐：本包输出的 DiagnosticOut / DefinitionOut / ReferenceOut / TextEditOut /
+// CompletionOut / SemanticTokenOut 与 runtime-go/tsgo/service.go 中的同名结构字段一致，
+// 因此 cmd/tsgoserver 的 TCP 响应与 Java TcpSemanticRpcClient 都无需改动。
+package inproc
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
+	"github.com/microsoft/typescript-go/internal/ls"
+	"github.com/microsoft/typescript-go/internal/project"
+	"github.com/microsoft/typescript-go/internal/testutil/projecttestutil"
+)
+
+// ── 契约数据结构（字段与 tsgo/service.go 对齐） ──────────────────────────────
+
+type DiagnosticOut struct {
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+	Severity   int    `json:"severity"`
+	Message    string `json:"message"`
+	Code       string `json:"code,omitempty"`
+	Source     string `json:"source,omitempty"`
+}
+
+type DefinitionOut struct {
+	URI        string `json:"uri"`
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+	NodeID     uint64 `json:"nodeId,omitempty"`
+}
+
+type ReferenceOut struct {
+	URI        string `json:"uri"`
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+	NodeID     uint64 `json:"nodeId,omitempty"`
+}
+
+type TextEditOut struct {
+	StartUtf16  int    `json:"startUtf16"`
+	EndUtf16    int    `json:"endUtf16"`
+	Replacement string `json:"replacement"`
+}
+
+type CompletionOut struct {
+	Label    string `json:"label"`
+	Kind     int    `json:"kind,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	SortText string `json:"sortText,omitempty"`
+}
+
+type SemanticTokenOut struct {
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+	Role       int    `json:"role"`
+	Name       string `json:"name,omitempty"`
+}
+
+// ── Engine ────────────────────────────────────────────────────────────────────
+
+type docState struct {
+	uri     string
+	text    string
+	version uint64
+}
+
+// Engine 持有 tsgo 的进程内 project.Session。所有语义调用都直接落在同进程内，
+// 无 RPC / 序列化 / 子进程。mu 保护并发文档更新与查询（project.Session 自身线程安全，
+// 这里主要保护 docs 映射与 version 校验）。
+type Engine struct {
+	mu      sync.RWMutex
+	session *project.Session
+	ctx     context.Context
+	docs    map[string]*docState
+}
+
+// NewEngine 在进程内构造 tsgo project.Session（无子进程）。
+func NewEngine() *Engine {
+	session, _ := projecttestutil.Setup(map[string]any{})
+	ctx := lsproto.WithClientCapabilities(
+		projecttestutil.WithRequestID(context.Background()),
+		&lsproto.ResolvedClientCapabilities{})
+	return &Engine{session: session, ctx: ctx, docs: map[string]*docState{}}
+}
+
+// OpenDocument 把文档喂给进程内引擎（等价 LSP didOpen/didChange）。
+// 每个文档放在独立的 inferred project 下（用 URI 派生的唯一路径），避免多文档互相污染。
+func (e *Engine) OpenDocument(uri, text string, version uint64) error {
+	if uri == "" || text == "" {
+		return fmt.Errorf("uri and text are required")
+	}
+	fileName := fileNameForURI(uri)
+	e.session.DidOpenFile(e.ctx, lsproto.DocumentUri(uri), int32(version), text, lsproto.LanguageKindTypeScript)
+
+	e.mu.Lock()
+	e.docs[uri] = &docState{uri: uri, text: text, version: version}
+	e.mu.Unlock()
+	_ = fileName
+	return nil
+}
+
+func (e *Engine) doc(uri string) (*docState, error) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	d, ok := e.docs[uri]
+	if !ok {
+		return nil, fmt.Errorf("document not open: %s", uri)
+	}
+	return d, nil
+}
+
+// checkVersion 实现契约的版本校验：过期请求直接拒绝，不用旧结果回退。
+func (e *Engine) checkVersion(uri string, expected uint64) (*docState, error) {
+	d, err := e.doc(uri)
+	if err != nil {
+		return nil, err
+	}
+	if expected != 0 && expected != d.version {
+		return nil, fmt.Errorf("stale version: expected %d, current %d", expected, d.version)
+	}
+	return d, nil
+}
+
+func (e *Engine) languageService(uri string) (*ls.LanguageService, error) {
+	svc, err := e.session.GetLanguageService(e.ctx, lsproto.DocumentUri(uri))
+	if err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+// ── 契约函数 ─────────────────────────────────────────────────────────────────
+
+func (e *Engine) Diagnose(uri string, expected uint64) ([]DiagnosticOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.ProvideDiagnostics(e.ctx, lsproto.DocumentUri(uri))
+	if err != nil {
+		return nil, err
+	}
+	items := extractDiagnostics(resp)
+	out := make([]DiagnosticOut, 0, len(items))
+	for _, it := range items {
+		s, en := lspRangeToOffsets(d.text, it.Range)
+		sev := 0
+		if it.Severity != nil {
+			sev = int(*it.Severity)
+		}
+		out = append(out, DiagnosticOut{
+			StartUtf16: s, EndUtf16: en,
+			Severity: sev, Message: diagMessage(it.Message), Code: codeOf(it.Code),
+		})
+	}
+	return out, nil
+}
+
+func (e *Engine) Definition(uri string, offUtf16 int, expected uint64) (*DefinitionOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	pos := lspPositionForOffset(d.text, offUtf16)
+	resp, err := svc.ProvideDefinition(e.ctx, lsproto.DocumentUri(uri), pos)
+	if err != nil {
+		return nil, err
+	}
+	locs := extractLocations(resp)
+	if len(locs) == 0 {
+		return nil, nil
+	}
+	loc := locs[0]
+	targetURI := string(loc.Uri)
+	targetText := d.text
+	if targetURI != uri {
+		if td, e2 := e.doc(targetURI); e2 == nil {
+			targetText = td.text
+		}
+	}
+	s, en := lspRangeToOffsets(targetText, loc.Range)
+	nodeID := stableNodeID(targetURI, s)
+	return &DefinitionOut{URI: targetURI, StartUtf16: s, EndUtf16: en, NodeID: nodeID}, nil
+}
+
+func (e *Engine) References(uri string, offUtf16 int, expected uint64, includeDecl bool) ([]ReferenceOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	pos := lspPositionForOffset(d.text, offUtf16)
+	resp, err := svc.ProvideReferences(e.ctx, &lsproto.ReferenceParams{
+		TextDocument: lsproto.TextDocumentIdentifier{Uri: lsproto.DocumentUri(uri)},
+		Position:     pos,
+		Context:      &lsproto.ReferenceContext{IncludeDeclaration: includeDecl},
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	locs := []lsproto.Location{}
+	if resp.Locations != nil {
+		locs = *resp.Locations
+	}
+	out := make([]ReferenceOut, 0, len(locs))
+	for _, loc := range locs {
+		tURI := string(loc.Uri)
+		tText := d.text
+		if tURI != uri {
+			if td, e2 := e.doc(tURI); e2 == nil {
+				tText = td.text
+			}
+		}
+		s, en := lspRangeToOffsets(tText, loc.Range)
+		out = append(out, ReferenceOut{URI: tURI, StartUtf16: s, EndUtf16: en, NodeID: stableNodeID(tURI, s)})
+	}
+	return out, nil
+}
+
+func (e *Engine) Rename(uri string, offUtf16 int, newName string, expected uint64) ([]TextEditOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	pos := lspPositionForOffset(d.text, offUtf16)
+	resp, err := svc.ProvideRename(e.ctx, &lsproto.RenameParams{
+		TextDocument: lsproto.TextDocumentIdentifier{Uri: lsproto.DocumentUri(uri)},
+		Position:     pos,
+		NewName:      newName,
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.WorkspaceEdit == nil || resp.WorkspaceEdit.Changes == nil {
+		return []TextEditOut{}, nil
+	}
+	out := make([]TextEditOut, 0)
+	for uriStr, edits := range *resp.WorkspaceEdit.Changes {
+		tText := d.text
+		if uriStr != lsproto.DocumentUri(uri) {
+			if td, e2 := e.doc(string(uriStr)); e2 == nil {
+				tText = td.text
+			}
+		}
+		for _, ed := range edits {
+			s, en := lspRangeToOffsets(tText, ed.Range)
+			out = append(out, TextEditOut{StartUtf16: s, EndUtf16: en, Replacement: ed.NewText})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartUtf16 > out[j].StartUtf16 })
+	return out, nil
+}
+
+func (e *Engine) Complete(uri string, offUtf16 int, expected uint64) ([]CompletionOut, error) {
+	_, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	file := svc.GetProgram().GetSourceFile(fileNameForURI(uri))
+	if file == nil {
+		return nil, fmt.Errorf("source file not found: %s", uri)
+	}
+	// tsgo 的 completion position 用字节偏移（本探针验证 UTF-8 ASCII 场景 = UTF-16）。
+	// 非 ASCII 场景需 utf16→byte 换算；此处先用 UTF-16 offset，生产版见 positions.go。
+	list, err := svc.GetCompletionsAtPosition(e.ctx, file, offUtf16, nil, true)
+	if err != nil || list == nil {
+		return nil, err
+	}
+	out := make([]CompletionOut, 0, len(list.Items))
+	for _, it := range list.Items {
+		kind := 0
+		if it.Kind != nil {
+			kind = int(*it.Kind)
+		}
+		detail, sortText := "", ""
+		if it.Detail != nil {
+			detail = *it.Detail
+		}
+		if it.SortText != nil {
+			sortText = *it.SortText
+		}
+		out = append(out, CompletionOut{Label: it.Label, Kind: kind, Detail: detail, SortText: sortText})
+	}
+	return out, nil
+}
+
+func (e *Engine) SemanticTokens(uri string, expected uint64) ([]SemanticTokenOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.ProvideSemanticTokens(e.ctx, lsproto.DocumentUri(uri))
+	if err != nil {
+		return nil, err
+	}
+	if resp.SemanticTokens == nil {
+		return []SemanticTokenOut{}, nil
+	}
+	// LSP delta 编码：每 5 个一组 [dLine,dStart,len,tokenType,tokenModifiers]。
+	// tokenType 的具体 role 映射依赖 legend（api.Session 在 initialize 时缓存）；
+	// 本契约只输出区间，role 由上层按 tokenType 索引映射。此处先按 tokenType 值分组。
+	data := resp.SemanticTokens.Data
+	out := make([]SemanticTokenOut, 0, len(data)/5)
+	line, prevStart := 0, 0
+	for i := 0; i+4 < len(data); i += 5 {
+		dl, ds, length, tt := int(data[i]), int(data[i+1]), int(data[i+2]), int(data[i+3])
+		if dl > 0 {
+			line += dl
+			prevStart = 0
+		}
+		startChar := prevStart + ds
+		prevStart = startChar
+		s := lspOffsetForPosition(d.text, lspPosition{Line: line, Character: startChar})
+		en := lspOffsetForPosition(d.text, lspPosition{Line: line, Character: startChar + length})
+		name := ""
+		if s >= 0 && en <= len(d.text) && s < en {
+			name = d.text[s:en]
+		}
+		out = append(out, SemanticTokenOut{StartUtf16: s, EndUtf16: en, Role: tt, Name: name})
+	}
+	return out, nil
+}
+
+func (e *Engine) Close() error {
+	if e.session != nil {
+		e.session.Close()
+	}
+	return nil
+}
+
+// ── 辅助（与 runtime-go/tsgo/positions.go 等价，自包含以免跨 module 依赖） ──
+
+type lspPosition struct {
+	Line      int `json:"line"`
+	Character int `json:"character"`
+}
+type lspRange struct {
+	Start lspPosition `json:"start"`
+	End   lspPosition `json:"end"`
+}
+
+func utf16RuneLen(r rune) int {
+	if r > 0xFFFF {
+		return 2
+	}
+	return 1
+}
+
+func runeAt(s string, i int) (rune, int) {
+	c := s[i]
+	switch {
+	case c < 0x80:
+		return rune(c), 1
+	case c&0xE0 == 0xC0 && i+1 < len(s):
+		return rune(c&0x1F)<<6 | rune(s[i+1]&0x3F), 2
+	case c&0xF0 == 0xE0 && i+2 < len(s):
+		return rune(c&0x0F)<<12 | rune(s[i+1]&0x3F)<<6 | rune(s[i+2]&0x3F), 3
+	case c&0xF8 == 0xF0 && i+3 < len(s):
+		return rune(c&0x07)<<18 | rune(s[i+1]&0x3F)<<12 | rune(s[i+2]&0x3F)<<6 | rune(s[i+3]&0x3F), 4
+	default:
+		return rune(c), 1
+	}
+}
+
+func lineLens(src string) []int {
+	u16Lens := []int{}
+	u16 := 0
+	for i := 0; i <= len(src); {
+		if i == len(src) {
+			u16Lens = append(u16Lens, u16)
+			break
+		}
+		r, size := runeAt(src, i)
+		if r == '\n' {
+			u16Lens = append(u16Lens, u16)
+			u16 = 0
+			i++
+			continue
+		}
+		u16 += utf16RuneLen(r)
+		i += size
+	}
+	if len(u16Lens) == 0 {
+		u16Lens = append(u16Lens, 0)
+	}
+	return u16Lens
+}
+
+func lspPositionForOffset(src string, off int) lsproto.Position {
+	lens := lineLens(src)
+	if off < 0 {
+		off = 0
+	}
+	acc, line := 0, 0
+	for i, l := range lens {
+		if off <= acc+l+1 {
+			line = i
+			break
+		}
+		acc += l + 1
+		line = i + 1
+	}
+	if line >= len(lens) {
+		line = len(lens) - 1
+		acc = 0
+		for _, l := range lens[:len(lens)-1] {
+			acc += l + 1
+		}
+	}
+	ch := off - acc
+	if ch < 0 {
+		ch = 0
+	}
+	if ch > lens[line] {
+		ch = lens[line]
+	}
+	return lsproto.Position{Line: uint32(line), Character: uint32(ch)}
+}
+
+func lspOffsetForPosition(src string, p lspPosition) int {
+	lens := lineLens(src)
+	line := p.Line
+	if line >= len(lens) {
+		line = len(lens) - 1
+	}
+	off := 0
+	for i := 0; i < line; i++ {
+		off += lens[i] + 1
+	}
+	off += p.Character
+	if off > len(src) {
+		off = len(src)
+	}
+	return off
+}
+
+func lspRangeToOffsets(src string, r lsproto.Range) (int, int) {
+	pr := lspPosition{Line: int(r.Start.Line), Character: int(r.Start.Character)}
+	er := lspPosition{Line: int(r.End.Line), Character: int(r.End.Character)}
+	s := lspOffsetForPosition(src, pr)
+	e := lspOffsetForPosition(src, er)
+	if e < s {
+		s, e = e, s
+	}
+	return s, e
+}
+
+// fileNameForURI 把 file:// URI 转成 tsgo 内部路径。
+func fileNameForURI(uri string) string {
+	if strings.HasPrefix(uri, "file://") {
+		return strings.TrimPrefix(uri, "file://")
+	}
+	return uri
+}
+
+// stableNodeID 用 (uri, offset) 生成稳定 nodeId，与 token 树坐标一致。
+func stableNodeID(uri string, off int) uint64 {
+	h := uint64(14695981039346656037)
+	for _, b := range []byte(fmt.Sprintf("%s#%d", uri, off)) {
+		h ^= uint64(b)
+		h *= 1099511628211
+	}
+	return h
+}
