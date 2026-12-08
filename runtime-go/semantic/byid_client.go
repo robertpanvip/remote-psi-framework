@@ -11,17 +11,24 @@ package semantic
 import (
 	"encoding/binary"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"remote-psi/runtime-go/shm"
 )
 
 // ByIdClient 通过反向 SPSC 环调用 Java 侧 PsiByIdService 的 getXxxById 方法。
+// 绑定 LocalTreeView 后，纯结构 op 在本地 O(1) 短路（零 IPC）；
+// 仅语义 op（resolve/references 等）才走跨进程环。
 type ByIdClient struct {
 	req  *shm.Ring
 	resp *shm.Ring
 	next uint64
 	timeout time.Duration
+
+	// local 是当前 Snapshot 的本地结构投影。换代时整体替换（BindLocalTree），
+	// 旧视图引用被丢弃，绝不并存使用。atomic.Pointer 保证并发读安全。
+	local atomic.Pointer[LocalTreeView]
 }
 
 // NewByIdClient 用 arena 的反向环构造客户端。两环任一为 nil 返回错误。
@@ -35,9 +42,29 @@ func NewByIdClient(req, resp *shm.Ring, timeout time.Duration) (*ByIdClient, err
 	return &ByIdClient{req: req, resp: resp, next: 1, timeout: timeout}, nil
 }
 
+// BindLocalTree 绑定当前 Snapshot 的本地结构投影，开启结构查询本地短路。
+// 传 nil 解绑（退回全跨进程）。换代时调用方用新 Snapshot 构造的视图整体替换——
+// 旧视图引用随即失效，不会被并存使用。
+func (c *ByIdClient) BindLocalTree(view *LocalTreeView) {
+	if view == nil {
+		c.local.Store(nil)
+	} else {
+		c.local.Store(view)
+	}
+}
+
+// LocalTree 返回当前绑定的本地视图（可能为 nil）。
+func (c *ByIdClient) LocalTree() *LocalTreeView { return c.local.Load() }
+
 // Call 发一条 byId 命令并等待结果。返回 status + id 列表（[u64]），
 // 全程没有字符串、offset、uri、对象——Go 只拿到 id。
+// 若已绑定本地视图且 op 可本地回答，直接读本地数组返回，零 IPC。
 func (c *ByIdClient) Call(op ByIdOp, args ...uint64) (uint32, []uint64, error) {
+	if view := c.local.Load(); view != nil && op != OpBatch && LocalCapable(op) {
+		if ids, ok := view.localCall(op, args); ok {
+			return 0, ids, nil
+		}
+	}
 	reqID := c.next
 	c.next++
 	payload := EncodeByIdRequest(op, args)
@@ -306,7 +333,42 @@ func (c *ByIdClient) CallCollectElements(id uint64) ([]uint64, error) {
 
 // CallBatch 一次往返发送多条子命令，返回每条子命令的 [status, ids]。
 // 摊薄跨进程次数：N 条命令从 N 次环往返降为 1 次。
+// 绑定了本地视图时，逐条分流——可本地的子命令直接答，仅不可本地的打包跨进程。
 func (c *ByIdClient) CallBatch(subRequests [][]byte) ([][2][]uint64, error) {
+	view := c.local.Load()
+	if view == nil {
+		return c.callBatchRemote(subRequests)
+	}
+
+	// 逐条分流：本地命中的直接算，其余收集成远程子帧，保持原顺序回填。
+	out := make([][2][]uint64, len(subRequests))
+	remoteIdx := make([]int, 0, len(subRequests))
+	remoteSubs := make([][]byte, 0, len(subRequests))
+	for i, sub := range subRequests {
+		op, args, err := DecodeByIdRequest(sub)
+		if err == nil && op != OpBatch && LocalCapable(op) {
+			if ids, ok := view.localCall(op, args); ok {
+				out[i] = [2][]uint64{{0}, ids}
+				continue
+			}
+		}
+		remoteIdx = append(remoteIdx, i)
+		remoteSubs = append(remoteSubs, sub)
+	}
+	if len(remoteSubs) > 0 {
+		remoteOut, err := c.callBatchRemote(remoteSubs)
+		if err != nil {
+			return nil, err
+		}
+		for j, result := range remoteOut {
+			out[remoteIdx[j]] = result
+		}
+	}
+	return out, nil
+}
+
+// callBatchRemote 把一批子命令原样打包跨进程（无本地短路）。
+func (c *ByIdClient) callBatchRemote(subRequests [][]byte) ([][2][]uint64, error) {
 	reqID := c.next
 	c.next++
 	payload := EncodeByIdBatch(subRequests)

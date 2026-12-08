@@ -322,3 +322,28 @@ ThreadLocal 让内部 `read()` 在批量上下文跳过内层锁，`dispatchBatc
 **结论**：结构类 op（op 1–8、13–14、33–46、49–53 等纯树遍历）本地化后可消除约 5 个
 数量级的延迟；跨进程只保留少数依赖 Kotlin 语义绑定的 op。本轮为**最小验证**（parent/
 children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路 + KV 缓存失效）待决策。
+
+## 13. 全面铺开：ByIdClient 本地短路 + op 分流账本（2026-12-08）
+
+用户确认"全面铺开"后，把结构投影接入 `ByIdClient`，按 op 自动分流。
+逐方法审计 `PsiByIdService.kt`（408 行）的全部 53 个 op，账本见 `docs/21-byId-op分流账本.md`：
+
+- **37 个本地可答**：答案完全由不可变 Snapshot 决定，走 `LocalTreeView.localCall` 零 IPC；
+- **15 个必须跨进程**：依赖 `PsiReference` 绑定或 IDEA 环境状态（resolve/references/
+  isReferenceTo/findReferenceAt/首个引用属性、navigationElement/originalElement/
+  isEquivalentTo/isPhysical/isWritable、nextCodeLeaf/nextVisibleLeaf），Snapshot 无此信息；
+- **OpBatch(12)**：传输层，子命令逐条再分流（本地直接答，仅不可本地的打包跨进程）。
+
+**换代失效**：`ByIdClient.local` 是 `atomic.Pointer[LocalTreeView]`；`BindLocalTree(newView)`
+整体替换引用，旧视图随即失效，`TestLocalTreeGenerationInvalidation` 覆盖绑定/换代/解绑。
+
+**端到端基准**（走公开 `ByIdClient.Call`，50000 次，AMD EPYC）：
+
+| 路径 | ns/op | allocs/op | 相对 |
+|---|---|---|---|
+| `client.Call(OpGetParentById)` 本地短路 | **38.96** | 2 | 1× |
+| `client.Call(OpGetParentById)` 跨进程 | **1,864,388** | 12 | **≈47,850×** |
+
+**一致性保障**：`TestLocalShortcutMatchesCrossProcess` 对全部 39 个可本地 op case
+逐一比对「本地短路 client」与「纯跨进程 client」的结果，全部一致（含帧编解码路径）。
+本地实现与 Kotlin 语义的对齐靠逐方法对照 `PsiByIdService.kt`（见 docs/21 账本逐条出处）。

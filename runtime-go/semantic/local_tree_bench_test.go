@@ -62,19 +62,15 @@ func startLocalServer(tb testing.TB, w *shm.Writer, view *LocalTreeView) func() 
 				continue
 			}
 			op, args, err := DecodeByIdRequest(payload)
-			if err != nil || len(args) == 0 {
+			if err != nil {
 				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(1, nil))
 				continue
 			}
-			switch op {
-			case OpGetParentById:
-				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(0, []uint64{view.Parent(args[0])}))
-			case OpGetChildrenById:
-				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(0, view.Children(args[0])))
-			case OpGetElementTypeById:
-				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(0, []uint64{uint64(view.ElementType(args[0]))}))
-			default:
-				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(1, nil))
+			if ids, ok := view.localCall(op, args); ok {
+				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(0, ids))
+			} else {
+				// 语义 op 无本地实现，server 侧以 NULL 占位（一致性测试只用本地 op）。
+				_ = w.ByIdResponseRing().TryWrite(reqID, EncodeByIdResponse(0, []uint64{ByIdNull}))
 			}
 		}
 	}()
@@ -228,4 +224,66 @@ func BenchmarkLocalTreeChildren(b *testing.B) {
 		sink = view.Children(rootID)
 	}
 	benchSink = uint64(len(sink))
+}
+
+// BenchmarkClientCallParentLocal / Remote：走公开 ByIdClient.Call API 的端到端对比。
+// Local 绑定视图本地短路；Remote 不绑定走环。两者数据同源。
+func BenchmarkClientCallParentLocal(b *testing.B) {
+	data, _, ids := buildTestSnapshot(b, 64)
+	view, err := NewLocalTreeView(data)
+	if err != nil {
+		b.Fatal(err)
+	}
+	arenaPath := b.TempDir() + "/arena"
+	w, err := shm.CreateArenaWithById(arenaPath, 2, 1<<16, 1<<14)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.Close()
+	stop := startLocalServer(b, w, view)
+	defer stop()
+	client, err := NewByIdClient(w.ByIdRequestRing(), w.ByIdResponseRing(), 5*time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	client.BindLocalTree(view)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, got, err := client.Call(OpGetParentById, ids[1+(i%63)])
+		if err != nil {
+			b.Fatal(err)
+		}
+		benchSink = got[0]
+	}
+}
+
+func BenchmarkClientCallParentRemote(b *testing.B) {
+	data, _, ids := buildTestSnapshot(b, 64)
+	view, err := NewLocalTreeView(data)
+	if err != nil {
+		b.Fatal(err)
+	}
+	arenaPath := b.TempDir() + "/arena"
+	w, err := shm.CreateArenaWithById(arenaPath, 2, 1<<16, 1<<14)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.Close()
+	stop := startLocalServer(b, w, view)
+	defer stop()
+	client, err := NewByIdClient(w.ByIdRequestRing(), w.ByIdResponseRing(), 5*time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
+	// 不绑定视图 → 强制跨进程
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, got, err := client.Call(OpGetParentById, ids[1+(i%63)])
+		if err != nil {
+			b.Fatal(err)
+		}
+		benchSink = got[0]
+	}
 }

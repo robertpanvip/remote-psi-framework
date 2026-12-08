@@ -29,8 +29,10 @@ type LocalTreeView struct {
 	lastChild   []uint64              // index -> 末子 index（Snapshot 未编码，构造时推导）
 	prevSibling []uint64              // index -> 前兄 index（同上）
 	children    [][]uint64            // index -> 全部子节点 nodeId（O(1) 返回，只读）
+	sourceText  []byte                // UTF-8 源码（textContains 用；字符串类 getName/getText 仍按约定本地读）
 	snapshotID  uint64
 	rootID      uint64
+	rootIndex   uint64
 }
 
 // NewLocalTreeView 从一份 Snapshot 字节构造本地结构投影。
@@ -99,7 +101,13 @@ func NewLocalTreeView(data []byte) (*LocalTreeView, error) {
 	}
 
 	if h.RootNodeIndex < uint64(n) {
+		v.rootIndex = h.RootNodeIndex
 		v.rootID = v.nodes[h.RootNodeIndex].NodeID
+	}
+	// sourceText 只读切片：textContains 在本地按 UTF-16 偏移判定。
+	srcEnd := h.SourceTextOffset + h.SourceTextSize
+	if h.SourceTextOffset <= uint64(len(data)) && srcEnd <= uint64(len(data)) {
+		v.sourceText = data[h.SourceTextOffset:srcEnd]
 	}
 	return v, nil
 }
