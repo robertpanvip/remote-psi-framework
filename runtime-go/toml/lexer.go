@@ -31,19 +31,20 @@ const (
 	EErrorElem   ElementType = "ERROR_ELEMENT"
 
 	// token（官方 TomlElementTypes / TomlTokenType）
-	EBareKey           ElementType = "BARE_KEY"
-	EBareKeyOrNumber   ElementType = "BARE_KEY_OR_NUMBER"
-	EBareKeyOrBoolean  ElementType = "BARE_KEY_OR_BOOLEAN"
-	ETrue              ElementType = "BARE_KEY_OR_BOOLEAN" // value 位置 remap 前
-	EBasicString       ElementType = "BASIC_STRING"
-	ELiteralString     ElementType = "LITERAL_STRING"
-	EMultiBasicString  ElementType = "MULTILINE_BASIC_STRING"
-	EMultiLiteralStr   ElementType = "MULTILINE_LITERAL_STRING"
-	ENumber            ElementType = "NUMBER"
-	EBoolean           ElementType = "BOOLEAN"
-	EDateTime          ElementType = "DATE_TIME"
-	EComment           ElementType = "COMMENT"
-	EBadCharacter      ElementType = "BAD_CHARACTER"
+	EBareKey          ElementType = "BARE_KEY"
+	EBareKeyOrNumber  ElementType = "BARE_KEY_OR_NUMBER"
+	EBareKeyOrBoolean ElementType = "BARE_KEY_OR_BOOLEAN"
+	EBareKeyOrDate    ElementType = "BARE_KEY_OR_DATE"
+	ETrue             ElementType = "BARE_KEY_OR_BOOLEAN" // value 位置 remap 前
+	EBasicString      ElementType = "BASIC_STRING"
+	ELiteralString    ElementType = "LITERAL_STRING"
+	EMultiBasicString ElementType = "MULTILINE_BASIC_STRING"
+	EMultiLiteralStr  ElementType = "MULTILINE_LITERAL_STRING"
+	ENumber           ElementType = "NUMBER"
+	EBoolean          ElementType = "BOOLEAN"
+	EDateTime         ElementType = "DATE_TIME"
+	EComment          ElementType = "COMMENT"
+	EBadCharacter     ElementType = "BAD_CHARACTER"
 
 	// 平台 token
 	EWhitespace ElementType = "WHITE_SPACE"
@@ -54,7 +55,7 @@ const (
 	ERBrack ElementType = "]"
 	ELCurly ElementType = "{"
 	ERCurly ElementType = "}"
-	EComma ElementType = ","
+	EComma  ElementType = ","
 	// DOT 官方 token 的 toString() 为空（对照 dump：树节点打印为 "( [13,14)"，
 	// token 序列打印为 "[13,14)"），忠实还原此行为。
 	EDot ElementType = ""
@@ -73,7 +74,7 @@ func isBareKeyChar(b byte) bool {
 		(b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
-func isWS(b byte) bool    { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+func isWS(b byte) bool    { return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' }
 
 // utf16Len / decodeRune 与 simplelang 同语义：UTF-8 字节串 → UTF-16 code unit 数。
 func utf16Len(s string) int {
@@ -110,47 +111,84 @@ func decodeRune(s string, i int) (rune, int) {
 // 官方 lexer 把 DATE_TIME 作为单一 token（含可选的 T/空格、小数秒、Z/±HH:MM 偏移）。
 func matchDateTime(src string, pos int) int {
 	p := pos
+	// time-only: HH:MM:SS（官方 DATE_TIME token 也覆盖本地时间）
+	if p+2 < len(src) && isDigit(src[p]) && isDigit(src[p+1]) && src[p+2] == ':' &&
+		(p+3 >= len(src) || isDigit(src[p+3])) {
+		return matchTimeOnly(src, p)
+	}
 	// date: YYYY-MM-DD
 	for n := 0; n < 4; n++ {
-		if p >= len(src) || !isDigit(src[p]) { return -1 }
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
 		p++
 	}
-	if p >= len(src) || src[p] != '-' { return -1 }; p++
+	if p >= len(src) || src[p] != '-' {
+		return -1
+	}
+	p++
 	for n := 0; n < 2; n++ {
-		if p >= len(src) || !isDigit(src[p]) { return -1 }
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
 		p++
 	}
-	if p >= len(src) || src[p] != '-' { return -1 }; p++
+	if p >= len(src) || src[p] != '-' {
+		return -1
+	}
+	p++
 	for n := 0; n < 2; n++ {
-		if p >= len(src) || !isDigit(src[p]) { return -1 }
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
 		p++
 	}
 	// 到此至少是 local date
-	if p >= len(src) { return p }
+	if p >= len(src) {
+		return p
+	}
 	sep := src[p]
-	if sep != 'T' && sep != 't' && sep != ' ' { return p }
+	if sep != 'T' && sep != 't' && sep != ' ' {
+		return p
+	}
 	p++
 	// time: HH:MM:SS
 	for n := 0; n < 2; n++ {
-		if p >= len(src) || !isDigit(src[p]) { return -1 }
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
 		p++
 	}
-	if p >= len(src) || src[p] != ':' { return -1 }; p++
+	if p >= len(src) || src[p] != ':' {
+		return -1
+	}
+	p++
 	for n := 0; n < 2; n++ {
-		if p >= len(src) || !isDigit(src[p]) { return -1 }
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
 		p++
 	}
-	if p >= len(src) || src[p] != ':' { return -1 }; p++
+	if p >= len(src) || src[p] != ':' {
+		return -1
+	}
+	p++
 	for n := 0; n < 2; n++ {
-		if p >= len(src) || !isDigit(src[p]) { return -1 }
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
 		p++
 	}
 	// 可选小数秒
 	if p < len(src) && src[p] == '.' {
 		p++
 		start := p
-		for p < len(src) && isDigit(src[p]) { p++ }
-		if p == start { return -1 }
+		for p < len(src) && isDigit(src[p]) {
+			p++
+		}
+		if p == start {
+			return -1
+		}
 	}
 	// 可选 Z / ±HH:MM
 	if p < len(src) && (src[p] == 'Z' || src[p] == 'z') {
@@ -158,12 +196,89 @@ func matchDateTime(src string, pos int) int {
 	} else if p < len(src) && (src[p] == '+' || src[p] == '-') {
 		p++
 		for n := 0; n < 2; n++ {
-			if p >= len(src) || !isDigit(src[p]) { return -1 }
+			if p >= len(src) || !isDigit(src[p]) {
+				return -1
+			}
 			p++
 		}
-		if p >= len(src) || src[p] != ':' { return -1 }; p++
+		if p >= len(src) || src[p] != ':' {
+			return -1
+		}
+		p++
 		for n := 0; n < 2; n++ {
-			if p >= len(src) || !isDigit(src[p]) { return -1 }
+			if p >= len(src) || !isDigit(src[p]) {
+				return -1
+			}
+			p++
+		}
+	}
+	return p
+}
+
+// isDateOnly 判定是否为纯日期 YYYY-MM-DD（长度 10 且无 T/空格/时间）。
+func isDateOnly(s string) bool {
+	return len(s) == 10 && s[4] == '-' && s[7] == '-'
+}
+
+// matchTimeOnly 匹配 time-only 字面量 HH:MM:SS[.frac][Z|±HH:MM]，返回结束位置。
+func matchTimeOnly(src string, p int) int {
+	// HH:MM:SS
+	for n := 0; n < 2; n++ {
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
+		p++
+	}
+	if p >= len(src) || src[p] != ':' {
+		return -1
+	}
+	p++
+	for n := 0; n < 2; n++ {
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
+		p++
+	}
+	if p >= len(src) || src[p] != ':' {
+		return -1
+	}
+	p++
+	for n := 0; n < 2; n++ {
+		if p >= len(src) || !isDigit(src[p]) {
+			return -1
+		}
+		p++
+	}
+	// 可选小数秒
+	if p < len(src) && src[p] == '.' {
+		p++
+		start := p
+		for p < len(src) && isDigit(src[p]) {
+			p++
+		}
+		if p == start {
+			return -1
+		}
+	}
+	// 可选 Z / ±HH:MM
+	if p < len(src) && (src[p] == 'Z' || src[p] == 'z') {
+		p++
+	} else if p < len(src) && (src[p] == '+' || src[p] == '-') {
+		p++
+		for n := 0; n < 2; n++ {
+			if p >= len(src) || !isDigit(src[p]) {
+				return -1
+			}
+			p++
+		}
+		if p >= len(src) || src[p] != ':' {
+			return -1
+		}
+		p++
+		for n := 0; n < 2; n++ {
+			if p >= len(src) || !isDigit(src[p]) {
+				return -1
+			}
 			p++
 		}
 	}
@@ -174,24 +289,85 @@ func matchDateTime(src string, pos int) int {
 // ambiguous=true 表示纯数字串（官方 token 为 BARE_KEY_OR_NUMBER）；
 // ok=false 表示不匹配。
 func matchNumber(src string, pos int) (int, bool, bool) {
+	// 0x / 0o / 0b 前缀 → 明确 NUMBER
+	if pos+2 < len(src) && src[pos] == '0' {
+		pfx := src[pos+1]
+		if pfx == 'x' || pfx == 'X' || pfx == 'o' || pfx == 'O' || pfx == 'b' || pfx == 'B' {
+			p := pos + 2
+			digits := false
+			for p < len(src) {
+				c := src[p]
+				valid := isDigit(c) || c == '_' ||
+					((pfx == 'x' || pfx == 'X') && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+				if !valid {
+					break
+				}
+				if c != '_' {
+					digits = true
+				}
+				p++
+			}
+			if digits {
+				return p, false, true
+			}
+		}
+	}
 	p := pos
-	for p < len(src) && isDigit(src[p]) { p++ }
-	if p == pos { return 0, false, false }
-	// 小数 / 指数 → 明确 NUMBER（含 '.' 不可能是裸键）
-	if p < len(src) && src[p] == '.' && p+1 < len(src) && isDigit(src[p+1]) {
+	digits := false
+	hasUnderscore := false
+	for p < len(src) && (isDigit(src[p]) || src[p] == '_') {
+		if src[p] == '_' {
+			hasUnderscore = true
+		} else {
+			digits = true
+		}
 		p++
-		for p < len(src) && isDigit(src[p]) { p++ }
+	}
+	if !digits {
+		return 0, false, false
+	}
+	// 含下划线的数字不再是合法裸键 → 明确 NUMBER
+	if hasUnderscore {
 		return p, false, true
 	}
+	// 小数
+	if p < len(src) && src[p] == '.' && p+1 < len(src) && (isDigit(src[p+1]) || src[p+1] == '_') {
+		p++
+		for p < len(src) && (isDigit(src[p]) || src[p] == '_') {
+			p++
+		}
+		// 小数后的指数
+		if p < len(src) && (src[p] == 'e' || src[p] == 'E') {
+			if q := matchExponent(src, p); q > p {
+				p = q
+			}
+		}
+		return p, false, true
+	}
+	// 指数（无小数）
 	if p < len(src) && (src[p] == 'e' || src[p] == 'E') {
-		q := p + 1
-		if q < len(src) && (src[q] == '+' || src[q] == '-') { q++ }
-		if q < len(src) && isDigit(src[q]) {
-			for q < len(src) && isDigit(src[q]) { q++ }
+		if q := matchExponent(src, p); q > p {
 			return q, false, true
 		}
 	}
-	return p, true, true // 纯数字串 → BARE_KEY_OR_NUMBER
+	// 纯数字串（含下划线）→ BARE_KEY_OR_NUMBER
+	return p, true, true
+}
+
+// matchExponent 匹配 e[+-]?digits，返回结束位置；不匹配返回 -1。
+func matchExponent(src string, pos int) int {
+	q := pos + 1
+	if q < len(src) && (src[q] == '+' || src[q] == '-') {
+		q++
+	}
+	start := q
+	for q < len(src) && (isDigit(src[q]) || src[q] == '_') {
+		q++
+	}
+	if q == start {
+		return -1
+	}
+	return q
 }
 
 // lex 按官方 TOML 词法规则切词。返回 token 序列（偏移为 UTF-16）。
@@ -211,7 +387,9 @@ func lex(src string) []Token {
 		// WHITE_SPACE = [ \t\n\r]+
 		if isWS(c) {
 			j := bytePos + 1
-			for j < len(src) && isWS(src[j]) { j++ }
+			for j < len(src) && isWS(src[j]) {
+				j++
+			}
 			emit(EWhitespace, j)
 			continue
 		}
@@ -219,7 +397,9 @@ func lex(src string) []Token {
 		// COMMENT = '#' 到行尾
 		if c == '#' {
 			j := bytePos + 1
-			for j < len(src) && src[j] != '\n' && src[j] != '\r' { j++ }
+			for j < len(src) && src[j] != '\n' && src[j] != '\r' {
+				j++
+			}
 			emit(EComment, j)
 			continue
 		}
@@ -247,9 +427,15 @@ func lex(src string) []Token {
 			continue
 		}
 
-		// DATE_TIME 优先于裸键（否则 ':' 会被切成 BAD_CHARACTER）
+		// 日期/时间优先于裸键（否则 ':' / '-' 会被切成 BAD_CHARACTER）。
+		// 官方 token 类型：纯日期 YYYY-MM-DD -> BARE_KEY_OR_DATE；
+		// 含时间（date+TIME / time-only）-> DATE_TIME（token dump 实测）。
 		if dt := matchDateTime(src, bytePos); dt > bytePos {
-			emit(EDateTime, dt)
+			typ := EDateTime
+			if isDateOnly(src[bytePos:dt]) {
+				typ = EBareKeyOrDate
+			}
+			emit(typ, dt)
 			continue
 		}
 
@@ -257,7 +443,11 @@ func lex(src string) []Token {
 		if isDigit(c) {
 			end, ambiguous, ok := matchNumber(src, bytePos)
 			if ok {
-				if ambiguous { emit(EBareKeyOrNumber, end) } else { emit(ENumber, end) }
+				if ambiguous {
+					emit(EBareKeyOrNumber, end)
+				} else {
+					emit(ENumber, end)
+				}
 				continue
 			}
 		}
@@ -265,7 +455,9 @@ func lex(src string) []Token {
 		// 裸键 / true|false 双关 token
 		if isBareKeyChar(c) {
 			j := bytePos + 1
-			for j < len(src) && isBareKeyChar(src[j]) { j++ }
+			for j < len(src) && isBareKeyChar(src[j]) {
+				j++
+			}
 			text := src[bytePos:j]
 			if text == "true" || text == "false" {
 				emit(EBareKeyOrBoolean, j)
@@ -277,13 +469,27 @@ func lex(src string) []Token {
 
 		// 标点
 		switch c {
-		case '=': emit(EEq, bytePos+1); continue
-		case '[': emit(ELBrack, bytePos+1); continue
-		case ']': emit(ERBrack, bytePos+1); continue
-		case '{': emit(ELCurly, bytePos+1); continue
-		case '}': emit(ERCurly, bytePos+1); continue
-		case ',': emit(EComma, bytePos+1); continue
-		case '.': emit(EDot, bytePos+1); continue
+		case '=':
+			emit(EEq, bytePos+1)
+			continue
+		case '[':
+			emit(ELBrack, bytePos+1)
+			continue
+		case ']':
+			emit(ERBrack, bytePos+1)
+			continue
+		case '{':
+			emit(ELCurly, bytePos+1)
+			continue
+		case '}':
+			emit(ERCurly, bytePos+1)
+			continue
+		case ',':
+			emit(EComma, bytePos+1)
+			continue
+		case '.':
+			emit(EDot, bytePos+1)
+			continue
 		}
 
 		// 兜底：BAD_CHARACTER（逐 rune，与官方 JFlex 一致）
@@ -302,8 +508,12 @@ func skipQuoted(src string, from int, quote byte, basic bool) int {
 			j += 2
 			continue
 		}
-		if ch == quote { return j + 1 }
-		if ch == '\n' || ch == '\r' { return j } // 未闭合，就近截断
+		if ch == quote {
+			return j + 1
+		}
+		if ch == '\n' || ch == '\r' {
+			return j
+		} // 未闭合，就近截断
 		_, size := decodeRune(src, j)
 		j += size
 	}

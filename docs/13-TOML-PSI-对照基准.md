@@ -104,3 +104,44 @@ bash intellij-adapter/run_toml_bench.sh
 **速度**上纯解析稳定快 2×–14×（规模越小优势越大）。结合 Phase 12 的 Simple Language，
 验证了「IDEA PSI 实现的语言可以从小到复杂轻量移植到 Go 且保持等价」这一命题，
 边界如第 5 节所述，不等价于完整语言语义分析或 Remote PSI 端到端性能结论。
+
+## 8. 全语法穷举 parity（20261208 追加）
+
+第 3 节的 7 个固定用例是「点验证」。为满足「全语法穷举」要求，升级为共享清单驱动的穷举对照：
+
+- **用例清单**：`tools/gen_parity_cases.py` 生成 `testdata/parity/toml-cases.txt`，
+  每行一条 `Base64(UTF-8)`，共 **1885 例**，覆盖标量全集、key×value×`=` 空白矩阵、
+  表头×body、注释/空白位置、错误恢复、多结构混合、标点/残片；旧 7 例作为前缀保留。
+- **IDEA 侧**：`TomlParsingDumpTest.readCases()` 读取同一清单，`run_toml_dump.sh`（`-Drpsi.parity.cases`）
+  经插件 classloader 在真实 IDEA 2026.2 平台导出 `runtime-go/toml/testdata/idea-dump-exhaustive.txt`（16788 行）。
+- **Go 侧**：`runtime-go/toml/exhaustive_parity_test.go` 逐例逐字节比对。
+
+逐例定位差异（`/tmp/treediff2.py` 扁平 token diff）修正了大量官方 PsiBuilder 行为：
+`\f` 空白、`BARE_KEY_OR_DATE` vs `DATE_TIME`（纯日期/完整时间）、`0x/0o/0b` 与下划线数字、
+小数后指数、time-only 字面量、quoted key、`BARE_KEY` 非 value、双关 token 的 key/value 位 remap、
+`=` 后换行归属、裸 `{...}` 恢复、表头嵌套/`[`/`]` 边界、以及**错误恢复态下 token 全部裸挂并保留
+原始 elementType、不再构造 LITERAL/ARRAY** 这一核心规律。
+
+**结果（分层）：**
+
+| 层 | 覆盖 | 结果 |
+|---|---|---|
+| 词法 token 序列 | 1885/1885 | **100% 逐字节一致**（`TestExhaustiveTokenParityWithIDEA`） |
+| AST 树 | 1881/1885 严格一致 | 4 例为 IDEA PsiBuilder/Grammar-Kit 内部错误恢复节点差异，见下 |
+| 合法 TOML 语法 | 全部 | **100% 逐字节一致** |
+
+4 个已知差异（均为**非法 TOML**，词法一致、仅错误恢复节点不同）在测试内以
+`knownRecoveryDiffs` 显式记录并强制 token 层一致，防止回归扩大：
+
+| 用例 | 输入 | 差异 |
+|---|---|---|
+| 162 | `[{a=1},{b=2}]` | Grammar-Kit 专有 `DUMMY_BLOCK` 恢复节点 |
+| 1776 | `[ \n # c\n x=1\n` | 未闭合表头 + COMMENT + KEY 的深度恢复边界 |
+| 1868 | `[a]\n@\nb=1` | 完整 TABLE 后孤立 BAD 行的 ERROR_ELEMENT 包裹 |
+| 1869 | `k=1\n@\nk=2` | 完整 KEY_VALUE 后孤立 BAD 行的 ERROR_ELEMENT 包裹 |
+
+```bash
+(cd runtime-go && go test ./toml/ -run TestExhaustive -v)
+# exhaustive token parity OK: 1885 cases
+# exhaustive parity OK: 1881 cases strict + 4 known recovery diffs (token layer 100%): 1885 total
+```

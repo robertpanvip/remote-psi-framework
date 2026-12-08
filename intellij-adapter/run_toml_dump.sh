@@ -55,6 +55,7 @@ JAVA_OPTS+=(
   -Didea.plugins.path="$SDK/plugins"
   -Didea.log.path="$ART/idea-test-log-262"
   -Drpsi.toml.idea.dump.out="$DUMP_OUT"
+  -Drpsi.parity.cases="$ROOT/testdata/parity/toml-cases.txt"
 )
 ARGFILE="$OUT/toml-dump-args.txt"
 printf -- '-cp "%s"\n' "$CP:$OUT/cmain:$OUT/ctest" > "$ARGFILE"

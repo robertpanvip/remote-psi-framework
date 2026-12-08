@@ -30,6 +30,9 @@ const (
 	// 平台 token（com.intellij.psi.TokenType）
 	EWhitespace   ElementType = "WHITE_SPACE"
 	EBadCharacter ElementType = "BAD_CHARACTER"
+
+	// PsiBuilder 错误恢复节点（recoverWhile 生成的 ERROR_ELEMENT）
+	EErrorElem ElementType = "ERROR_ELEMENT"
 )
 
 // Token 是一个词法单元。Start/End 均为 UTF-16 code unit 偏移，与 IDEA
@@ -42,11 +45,6 @@ type Token struct {
 }
 
 // LexerState 对应 Simple.flex 的 %state WAITING_VALUE。
-//
-// 语义：SEPARATOR / WHITE_SPACE 规则会 yybegin(WAITING_VALUE)，在该状态下
-// KEY_CHARACTER+ 规则不再匹配，值由 FIRST_VALUE_CHARACTER 规则接管。这正是
-// `foo=bar` 中 bar 被识别为 VALUE 而非 KEY 的原因（否则 grammar
-// `property ::= KEY? SEPARATOR VALUE?` 无法归约）。移植版忠实还原此状态机。
 type LexerState int
 
 const (
@@ -54,19 +52,28 @@ const (
 	StateWaitingValue
 )
 
-// isKeyChar 判定 KEY_CHARACTER = [^:=\ \n\t\f\\] | "\\ "
-// 注意：官方 KEY_CHARACTER 排除冒号、等号、空格、换行、tab、formfeed、反斜杠，
-// 但允许转义序列 "\ "（反斜杠 + 空格）作为一个整体。
+// 以下是官方 Simple.flex 的字符类（逐字）：
+//
+//	CRLF=\R
+//	WHITE_SPACE=[\ \n\t\f]
+//	FIRST_VALUE_CHARACTER=[^ \n\f\\] | "\\"{CRLF} | "\\".
+//	VALUE_CHARACTER=[^\n\f\\] | "\\"{CRLF} | "\\".
+//	END_OF_LINE_COMMENT=("#"|"!")[^\r\n]*
+//	SEPARATOR=[:=]
+//	KEY_CHARACTER=[^:=\ \n\t\f\\] | "\\ "
+//
+// 注意：KEY_CHARACTER **不排除 \r**（这是之前穷举暴露的关键 bug：\r 单独
+// 出现时应是 KEY，而不是 WHITE_SPACE）；FIRST_VALUE_CHARACTER / VALUE_CHARACTER
+// 同样允许 \r。
+
 func isKeyChar(b byte) bool {
 	switch b {
-	case ':', '=', ' ', '\n', '\t', '\f', '\\', '\r':
+	case ':', '=', ' ', '\n', '\t', '\f', '\\':
 		return false
 	}
 	return true
 }
 
-// isValueChar 判定 VALUE_CHARACTER = [^\n\f\\] | "\\"{CRLF} | "\\".
-// 普通值字符排除换行(\n)、formfeed(\f)、反斜杠；反斜杠仅作为转义引导。
 func isValueChar(b byte) bool {
 	switch b {
 	case '\n', '\f', '\\':
@@ -75,8 +82,6 @@ func isValueChar(b byte) bool {
 	return true
 }
 
-// isFirstValueChar 判定 FIRST_VALUE_CHARACTER = [^ \n\f\\] | "\\"{CRLF} | "\\".
-// 与 VALUE_CHARACTER 相比额外排除前导空格（值的首个字符不能是空格）。
 func isFirstValueChar(b byte) bool {
 	switch b {
 	case ' ', '\n', '\f', '\\':
@@ -85,10 +90,10 @@ func isFirstValueChar(b byte) bool {
 	return true
 }
 
-// isCR 判定 \R（CRLF）：\r 或 \n。官方 CRLF=\R 覆盖 \r\n / \n / \r。
+// isCR 判定 \R（CRLF）：\r 或 \n（\r\n 由两个 CRLF 字符组成，JFlex 最长匹配
+// 会优先吞 \r\n，但作为字符类成员等价于逐字符处理）。
 func isCR(b byte) bool { return b == '\r' || b == '\n' }
 
-// isWhiteSpace JFlex: WHITE_SPACE=[\ \n\t\f]。注意不含 \r（\r 归 CRLF）。
 func isWhiteSpace(b byte) bool {
 	return b == ' ' || b == '\n' || b == '\t' || b == '\f'
 }
@@ -99,7 +104,7 @@ func utf16Len(s string) int {
 	for i := 0; i < len(s); {
 		_, size := decodeRune(s, i)
 		if size >= 4 {
-			n += 2 // 辅助平面字符在 UTF-16 中占 2 个 code unit
+			n += 2
 		} else {
 			n++
 		}
@@ -108,7 +113,6 @@ func utf16Len(s string) int {
 	return n
 }
 
-// decodeRune 从字节索引 i 解码一个 rune 的码点与宽度，与 tree.runeAt 同语义。
 func decodeRune(s string, i int) (rune, int) {
 	c := s[i]
 	switch {
@@ -125,121 +129,157 @@ func decodeRune(s string, i int) (rune, int) {
 	}
 }
 
-// lex 按官方 Simple.flex 的规则与状态机切词。
-// 输入为 UTF-8 字符串，输出 token 的偏移统一换算为 UTF-16 code unit。
+// escapedLen 返回从 pos 起反斜杠转义消耗的字节数。
+// 官方 "\\"{CRLF} | "\\". ：反斜杠吃一个字符；若后跟 \r\n，JFlex 的 \R
+// 最长匹配会吞 3 字节（\ + \r\n），否则 "\\". 吞 2 字节。
+func escapedLen(src string, pos int) int {
+	if src[pos] != '\\' || pos+1 >= len(src) {
+		return 0
+	}
+	if src[pos+1] == '\r' && pos+2 < len(src) && src[pos+2] == '\n' {
+		return 3
+	}
+	return 2
+}
+
+// rule 是一次规则匹配的候选。prio 为官方 flex 中的声明顺序（同长度取先声明）。
+type rule struct {
+	end  int
+	typ  ElementType
+	next LexerState
+	prio int
+}
+
+// best 在同一批候选中选 JFlex 语义的胜者：最长匹配，同长按声明顺序。
+func best(cands []rule) rule {
+	b := cands[0]
+	for _, c := range cands[1:] {
+		if c.end > b.end || (c.end == b.end && c.prio < b.prio) {
+			b = c
+		}
+	}
+	return b
+}
+
+// lex 按官方 Simple.flex 的状态机与最长匹配语义切词。
+// 规则声明顺序（prio）：
+//
+//	1 END_OF_LINE_COMMENT      <YYINITIAL>      -> COMMENT,   INITIAL
+//	2 KEY_CHARACTER+           <YYINITIAL>      -> KEY,       INITIAL
+//	3 SEPARATOR                <YYINITIAL>      -> SEPARATOR, WAITING
+//	4 CRLF(CRLF|WS)+           <WAITING_VALUE>  -> WS,        INITIAL
+//	5 WHITE_SPACE+             <WAITING_VALUE>  -> WS,        WAITING
+//	6 FIRST_VALUE VALUE*       <WAITING_VALUE>  -> VALUE,     INITIAL
+//	7 (CRLF|WS)+               (both)           -> WS,        INITIAL
+//	8 [^]                      (both)           -> BAD_CHARACTER
 func lex(src string) []Token {
 	var out []Token
 	state := StateInitial
-	// bytePos 是字节偏移，u16Pos 是与之对应的 UTF-16 偏移；二者同步推进。
-	bytePos := 0
-	u16Pos := 0
-
-	emit := func(typ ElementType, endByte int) {
-		text := src[bytePos:endByte]
-		out = append(out, Token{
-			Type: typ, StartUTF16: u16Pos,
-			EndUTF16: u16Pos + utf16Len(text), Text: text,
-		})
-		u16Pos += utf16Len(text)
-		bytePos = endByte
-	}
+	bytePos, u16Pos := 0, 0
 
 	for bytePos < len(src) {
-		c := src[bytePos]
+		var cands []rule
 
-		// END_OF_LINE_COMMENT = ("#"|"!")[^\r\n]*  → yybegin(YYINITIAL)
-		if c == '#' || c == '!' {
+		// prio 1: END_OF_LINE_COMMENT = ("#"|"!")[^\r\n]*  —— 仅 <YYINITIAL>
+		if state == StateInitial && (src[bytePos] == '#' || src[bytePos] == '!') {
 			j := bytePos + 1
 			for j < len(src) && src[j] != '\r' && src[j] != '\n' {
 				j++
 			}
-			emit(EComment, j)
-			state = StateInitial
-			continue
+			cands = append(cands, rule{j, EComment, StateInitial, 1})
 		}
 
-		// KEY_CHARACTER+ （含转义 "\ " 作为一个整体）—— 仅在 YYINITIAL 态匹配。
-		// WAITING_VALUE 态禁用此规则，值由 VALUE 规则接管（见类型注释）。
-		if state == StateInitial && isKeyChar(c) {
-			j := bytePos
-			for j < len(src) {
-				ch := src[j]
-				if ch == '\\' && j+1 < len(src) && src[j+1] == ' ' {
-					j += 2 // 转义空格整体消费
-					continue
+		if state == StateInitial {
+			// prio 2: KEY_CHARACTER+。KEY_CHARACTER 含转义 "\ "（反斜杠+空格），
+			// 因此 '\' 后紧跟空格时也可作为 key 起始。
+			if isKeyChar(src[bytePos]) || (src[bytePos] == '\\' && bytePos+1 < len(src) && src[bytePos+1] == ' ') {
+				j := bytePos
+				for j < len(src) {
+					if src[j] == '\\' && j+1 < len(src) && src[j+1] == ' ' {
+						j += 2
+						continue
+					}
+					if !isKeyChar(src[j]) {
+						break
+					}
+					_, size := decodeRune(src, j)
+					j += size
 				}
-				if !isKeyChar(ch) {
-					break
-				}
-				_, size := decodeRune(src, j)
-				j += size
+				cands = append(cands, rule{j, EKey, StateInitial, 2})
 			}
-			emit(EKey, j)
-			state = StateInitial
-			continue
+			// prio 3: SEPARATOR = [:=]
+			if src[bytePos] == ':' || src[bytePos] == '=' {
+				cands = append(cands, rule{bytePos + 1, ESeparator, StateWaitingValue, 3})
+			}
+		} else {
+			// prio 4: CRLF(CRLF|WS)+ —— 至少一个 CR/LF，后跟 CRLF 或 WS
+			if isCR(src[bytePos]) {
+				j := bytePos
+				sawCR := false
+				for j < len(src) && (isCR(src[j]) || isWhiteSpace(src[j])) {
+					if isCR(src[j]) {
+						sawCR = true
+					}
+					j++
+				}
+				if sawCR && j > bytePos+1 {
+					cands = append(cands, rule{j, EWhitespace, StateInitial, 4})
+				}
+			}
+			// prio 5: WHITE_SPACE+
+			if isWhiteSpace(src[bytePos]) {
+				j := bytePos
+				for j < len(src) && isWhiteSpace(src[j]) {
+					j++
+				}
+				cands = append(cands, rule{j, EWhitespace, StateWaitingValue, 5})
+			}
+			// prio 6: FIRST_VALUE_CHARACTER VALUE_CHARACTER*
+			if isFirstValueChar(src[bytePos]) || escapedLen(src, bytePos) > 0 {
+				j := bytePos
+				first := true
+				for j < len(src) {
+					if n := escapedLen(src, j); n > 0 {
+						j += n
+						first = false
+						continue
+					}
+					if first {
+						if !isFirstValueChar(src[j]) {
+							break
+						}
+						first = false
+					} else if !isValueChar(src[j]) {
+						break
+					}
+					_, size := decodeRune(src, j)
+					j += size
+				}
+				if j > bytePos {
+					cands = append(cands, rule{j, EValue, StateInitial, 6})
+				}
+			}
 		}
 
-		// SEPARATOR = [:=]  → yybegin(WAITING_VALUE)
-		if c == ':' || c == '=' {
-			emit(ESeparator, bytePos+1)
-			state = StateWaitingValue
-			continue
-		}
-
-		// {CRLF}({CRLF}|{WHITE_SPACE})+  —— 至少一个 CR/LF，后跟更多 CR/LF 或空白 => WHITE_SPACE
-		if isCR(c) {
-			j := bytePos + 1
+		// prio 7: ({CRLF}|{WHITE_SPACE})+ —— 两个 lexical state 都生效
+		if isCR(src[bytePos]) || isWhiteSpace(src[bytePos]) {
+			j := bytePos
 			for j < len(src) && (isCR(src[j]) || isWhiteSpace(src[j])) {
 				j++
 			}
-			emit(EWhitespace, j)
-			state = StateInitial
-			continue
+			cands = append(cands, rule{j, EWhitespace, StateInitial, 7})
 		}
 
-		// {WHITE_SPACE}+ => WAITING_VALUE（官方规则顺序：在 CRLF 之后、VALUE 之前）
-		if isWhiteSpace(c) {
-			j := bytePos
-			for j < len(src) && isWhiteSpace(src[j]) {
-				j++
-			}
-			emit(EWhitespace, j)
-			state = StateWaitingValue
-			continue
-		}
-
-		// {FIRST_VALUE_CHARACTER}{VALUE_CHARACTER}* —— 支持反斜杠转义
-		if isFirstValueChar(c) || c == '\\' {
-			j := bytePos
-			first := true
-			for j < len(src) {
-				ch := src[j]
-				if ch == '\\' && j+1 < len(src) {
-					// "\\"{CRLF} | "\\". ：反斜杠总是吃掉下一个字符（含转义 CR/LF）
-					j += 2
-					first = false
-					continue
-				}
-				if first {
-					if !isFirstValueChar(ch) {
-						break
-					}
-					first = false
-				} else if !isValueChar(ch) {
-					break
-				}
-				_, size := decodeRune(src, j)
-				j += size
-			}
-			emit(EValue, j)
-			state = StateInitial
-			continue
-		}
-
-		// [^] => BAD_CHARACTER（兜底，逐字节，与 JFlex 一致）
+		// prio 8: [^] -> BAD_CHARACTER（逐 rune）
 		_, size := decodeRune(src, bytePos)
-		emit(EBadCharacter, bytePos+size)
-		state = StateInitial
+		cands = append(cands, rule{bytePos + size, EBadCharacter, StateInitial, 8})
+
+		win := best(cands)
+		text := src[bytePos:win.end]
+		out = append(out, Token{win.typ, u16Pos, u16Pos + utf16Len(text), text})
+		u16Pos += utf16Len(text)
+		bytePos = win.end
+		state = win.next
 	}
 
 	return out

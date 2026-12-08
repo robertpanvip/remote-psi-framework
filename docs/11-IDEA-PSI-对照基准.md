@@ -108,3 +108,26 @@ bash intellij-adapter/run_platform_test_262.sh   # OK (94 tests) + [PARITY] OK
 树+token 全字段），并在对照过程中发现并修正了 3 个真实语义 bug + 1 个性能 bug；
 **速度**上纯解析稳定快约 2×。这验证了「IDEA PSI 实现的小语言可以轻量移植到 Go 且保持等价」
 这一命题，但不等价于真实语言/端到端 IDE 性能结论——边界如上。
+
+## 7. 全语法穷举 parity（20261208 追加）
+
+第 3 节的 5 个固定用例是「点验证」。为满足「全语法穷举」要求，升级为共享清单驱动的穷举对照：
+
+- **用例清单**：`tools/gen_parity_cases.py` 生成 `testdata/parity/simple-cases.txt`，
+  每行一条 `Base64(UTF-8)`，共 **5555 例**，覆盖单字符/控制字符/CJK+emoji、全部 token 代表集、
+  两 token 有序对、property 产生式与序列、反斜杠转义边界；旧 5 例作为前缀保留。
+- **IDEA 侧**：`SimpleParsingDumpTest.readCases()` 读取同一清单，`run_idea_dump.sh`（`-Drpsi.parity.cases`）
+  在真实 IDEA 2026.2 平台导出 `runtime-go/simplelang/testdata/idea-dump-exhaustive.txt`（38785 行）。
+- **Go 侧**：`runtime-go/simplelang/exhaustive_parity_test.go` 逐例逐字节比对 Go dump 与 IDEA 基线。
+
+逐例定位差异（而非一次性大 diff）修正了 lexer/parser 的多处官方行为细节：
+孤立反斜杠零长度 token 导致的 OOM、`<YYINITIAL>`/`<WAITING_VALUE>`  lexical state、
+JFlex 最长匹配 + 同长度声明顺序、`KEY_CHARACTER` 不排除 `\r`、`property` 的 WS 归属、
+`ERROR_ELEMENT` 包裹位置、零长度 error、连续 BAD recovery、`fillText()` 后序遍历等。
+
+**结果：`TestExhaustiveParityWithIDEA` — 5555/5555 例逐字节一致（树 + token 全字段）。**
+
+```bash
+(cd runtime-go && go test ./simplelang/ -run TestExhaustiveParityWithIDEA -v)
+# exhaustive parity OK: 5555 cases
+```

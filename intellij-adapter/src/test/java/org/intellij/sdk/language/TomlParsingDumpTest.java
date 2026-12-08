@@ -22,6 +22,9 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
 
 public class TomlParsingDumpTest extends BasePlatformTestCase {
     private static final String PLUGIN_ID = "org.toml.lang";
@@ -112,16 +115,21 @@ public class TomlParsingDumpTest extends BasePlatformTestCase {
         return b.toString();
     }
 
+    /** 从共享清单读取全语法穷举用例（Base64(UTF-8) 每行一条，顺序敏感）。 */
+    private List<String> readCases() throws Exception {
+        String path = System.getProperty("rpsi.parity.cases",
+                "/workspace/remote-psi/testdata/parity/toml-cases.txt");
+        List<String> cases = new ArrayList<>();
+        for (String line : Files.readAllLines(Paths.get(path), StandardCharsets.UTF_8)) {
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            cases.add(new String(Base64.getDecoder().decode(t), StandardCharsets.UTF_8));
+        }
+        return cases;
+    }
+
     public void testDumpToFile() throws Exception {
-        String[] cases = {
-            "key = \"value\"",
-            "title = \"TOML Example\"\n[owner]\nname = \"Tom\"\nage = 30",
-            "[[products]]\nname = \"Hammer\"\n[[products]]\nname = \"Nail\"",
-            "point = { x = 1, y = 2 }\nnums = [1, 2, 3]",
-            "n = 42\nf = 3.14\nb = true\nd = 1979-05-27T07:32:00Z",
-            "# comment\nkey.sub = 'literal'\nmulti = \"\"\"line1\nline2\"\"\"",
-            "中文键 = \"😀 emoji\"",
-        };
+        List<String> cases = readCases();
         StringBuilder out = new StringBuilder();
         for (String src : cases) {
             out.append("=== SRC ").append(quote(src)).append(" ===\n");

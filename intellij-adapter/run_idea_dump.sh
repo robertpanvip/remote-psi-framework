@@ -53,6 +53,7 @@ JAVA_OPTS+=(
   -Didea.plugins.path="$SDK/plugins"
   -Didea.log.path="$ART/idea-test-log-262"
   -Drpsi.idea.dump.out="$DUMP_OUT"
+  -Drpsi.parity.cases="$ROOT/testdata/parity/simple-cases.txt"
 )
 ARGFILE="$OUT/dump-args.txt"
 printf -- '-cp "%s"\n' "$CP:$OUT/cmain:$OUT/ctest" > "$ARGFILE"

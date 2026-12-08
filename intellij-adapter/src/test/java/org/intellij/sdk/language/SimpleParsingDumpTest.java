@@ -14,6 +14,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
 
 public class SimpleParsingDumpTest extends BasePlatformTestCase {
 
@@ -86,14 +89,21 @@ public class SimpleParsingDumpTest extends BasePlatformTestCase {
         return b.toString();
     }
 
+    /** 从共享清单读取全语法穷举用例（Base64(UTF-8) 每行一条，顺序敏感）。 */
+    private static List<String> readCases() throws Exception {
+        String path = System.getProperty("rpsi.parity.cases",
+                "/workspace/remote-psi/testdata/parity/simple-cases.txt");
+        List<String> cases = new ArrayList<>();
+        for (String line : Files.readAllLines(Paths.get(path), StandardCharsets.UTF_8)) {
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            cases.add(new String(Base64.getDecoder().decode(t), StandardCharsets.UTF_8));
+        }
+        return cases;
+    }
+
     public void testDumpToFile() throws Exception {
-        String[] cases = {
-            "foo=bar",
-            "foo=bar\n# comment\nkey: value",
-            "standalone",
-            "my\\ key=value",
-            "中文=😀",
-        };
+        List<String> cases = readCases();
         StringBuilder out = new StringBuilder();
         for (String src : cases) {
             out.append("=== SRC ").append(quote(src)).append(" ===\n");
