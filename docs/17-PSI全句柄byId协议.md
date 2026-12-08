@@ -290,3 +290,35 @@ ThreadLocal 让内部 `read()` 在批量上下文跳过内层锁，`dispatchBatc
 同时消除了 `isReferenceToById`→`resolveById` 的嵌套读锁。
 **仍存短板**：`getReferencesById`（全树 O(n) 扫描，无索引，原生 FindUsages 近似 O(命中)）；
 单命令 executor 路径因每次 ThreadLocal 查找 + 读锁仍约原生 4.5×。
+
+## 12. Go 侧本地结构投影（2026-12-08）：结构查询下沉，零 IPC
+
+**问题**：用户指出"拉平写法性能有点低，要不 Go 也维护一棵树"。定位后发现瓶颈
+**不在 Java 侧数组访问**（§11 已证纯数组读 5.1ns），而在 `ByIdClient.Call` 每次跨进程
+往返：写请求环 → 对方处理 → 轮询响应环 + `time.Sleep(50µs)` 退避，实测 **1.92ms/op**。
+
+**关键澄清：不需要"影子树"**。Go 侧本来就持有整棵树——`Snapshot.NodeRecord` 已编码
+`parent/firstChild/nextSibling` 紧凑下标，而 Snapshot 正是 Go parser 生成并发布的。
+缺的只是给这份已有字节加一层本地导航视图，无需写共享内存、无需与 Kotlin 双写。
+
+**实现**：`runtime-go/semantic/local_tree.go` 的 `LocalTreeView`：
+- 一次 O(n) 解码建 `nodeId→index` 哈希 + 推导 `lastChild/prevSibling`；
+- 结构查询（parent/children/first/last/next/prev/type/range）全部 O(1) 本地数组读；
+- 视图绑定 `SnapshotID`，换代整体替换引用，绝不并存双写；
+- **归属边界不变**：语义查询（resolve/references/isReferenceTo）仍跨进程走 Kotlin，
+  因为 `PsiReference` 绑定只存在于 Kotlin 真实 PSI 树。
+
+`local_tree_bench_test.go` 基准（100000 次，AMD EPYC，ns/op）：
+
+| 路径 | ns/op | allocs/op | 相对 |
+|---|---|---|---|
+| `LocalTreeView.Parent(nodeId)` 本地投影 | **6.1** | 0 | 1× |
+| `LocalTreeView.Children(nodeId)` 本地投影 | **4.0** | 0 | 0.66× |
+| `ByIdClient.CallParent` 跨进程往返 | **1,917,528** | 10 | **≈314,000×** |
+
+`TestLocalViewMatchesByIdClient` 断言本地投影与跨进程 executor 返回**同一结果**
+（同一份 Snapshot 数据），即结构查询可安全从跨进程下沉到本地。
+
+**结论**：结构类 op（op 1–8、13–14、33–46、49–53 等纯树遍历）本地化后可消除约 5 个
+数量级的延迟；跨进程只保留少数依赖 Kotlin 语义绑定的 op。本轮为**最小验证**（parent/
+children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路 + KV 缓存失效）待决策。
