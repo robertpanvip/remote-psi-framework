@@ -4,6 +4,7 @@
 # 与 build-in-fork.sh（demo main，打印 [OK] 人工判定）的区别：
 #   - 运行 engine_semantic_test.go 的标准 go test（testing.T + 硬断言）
 #   - 断言跳转目标 offset / 引用数量与位置 / rename / 诊断 / 高亮 / 版本校验
+#   - 断言实现跳转 / 格式化文本编辑 / inlay hints（参数名+类型提示）
 #   - 退出码即测试结果，可直接接入 CI（pass=0, fail=非0）
 #
 # 编译约束：engine.go/helpers.go/测试文件都带 build tag tsgo_inproc 且 import fork 的

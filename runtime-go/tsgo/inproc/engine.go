@@ -23,8 +23,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
+	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/ls"
+	"github.com/microsoft/typescript-go/internal/ls/lsutil"
+	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 	"github.com/microsoft/typescript-go/internal/project"
 	"github.com/microsoft/typescript-go/internal/testutil/projecttestutil"
 )
@@ -109,6 +111,24 @@ type TypeDefinitionOut struct {
 	EndUtf16   int `json:"endUtf16"`
 }
 
+// ImplementationOut 是实现跳转目标（UTF-16 区间 + nodeId）。
+// 字段与 tsgo/service.go 的 ImplementationOut 对齐。
+type ImplementationOut struct {
+	URI        string `json:"uri"`
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+	NodeID     uint64 `json:"nodeId,omitempty"`
+}
+
+// InlayHintOut 是内联提示：PositionUtf16 为插入点、Label 为展示文本、
+// Kind 为 1=类型 / 2=参数名（与 LSP InlayHintKind 对齐）、NodeID 为插入点节点身份。
+type InlayHintOut struct {
+	PositionUtf16 int    `json:"positionUtf16"`
+	Label         string `json:"label"`
+	Kind          int    `json:"kind,omitempty"`
+	NodeID        uint64 `json:"nodeId,omitempty"`
+}
+
 // ── Engine ────────────────────────────────────────────────────────────────────
 
 type docState struct {
@@ -130,6 +150,13 @@ type Engine struct {
 // NewEngine 在进程内构造 tsgo project.Session（无子进程）。
 func NewEngine() *Engine {
 	session, _ := projecttestutil.Setup(map[string]any{})
+	// inlay hints 默认全部关闭（isAnyInlayHintEnabled 会直接返回空结果）。
+	// 显式开启参数名 / 变量类型 / 返回类型三类提示，供 InlayHints 契约回归。
+	prefs := lsutil.NewDefaultUserPreferences()
+	prefs.InlayHints.IncludeInlayParameterNameHints = lsutil.IncludeInlayParameterNameHintsAll
+	prefs.InlayHints.IncludeInlayVariableTypeHints = core.TSTrue
+	prefs.InlayHints.IncludeInlayFunctionLikeReturnTypeHints = core.TSTrue
+	session.Configure(prefs)
 	ctx := lsproto.WithClientCapabilities(
 		projecttestutil.WithRequestID(context.Background()),
 		&lsproto.ResolvedClientCapabilities{})
@@ -534,6 +561,116 @@ func (e *Engine) FoldingRanges(uri string, expected uint64) ([]FoldingRangeOut, 
 			out = append(out, FoldingRangeOut{StartLine: int(r.StartLine), EndLine: int(r.EndLine)})
 		}
 	}
+	return out, nil
+}
+
+// Format 返回整篇文档的格式化编辑（UTF-16 区间 + 替换文本）。
+// 复用 TextEditOut 契约；返回顺序按 offset 降序，便于调用方从后往前应用。
+func (e *Engine) Format(uri string, expected uint64) ([]TextEditOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	opts := &lsproto.FormattingOptions{TabSize: 4, InsertSpaces: true}
+	resp, err := svc.ProvideFormatDocument(e.ctx, lsproto.DocumentUri(uri), opts)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TextEditOut, 0)
+	if resp.TextEdits != nil {
+		for _, ed := range *resp.TextEdits {
+			if ed == nil {
+				continue
+			}
+			s, en := lspRangeToOffsets(d.text, ed.Range)
+			out = append(out, TextEditOut{StartUtf16: s, EndUtf16: en, Replacement: ed.NewText})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].StartUtf16 > out[j].StartUtf16 })
+	return out, nil
+}
+
+// Implementation 返回光标处符号（接口方法/抽象方法）的实现跳转目标。
+// orchestrator 传 nil：handleCrossProject 走单项目路径，无需 CrossProjectOrchestrator。
+func (e *Engine) Implementation(uri string, offUtf16 int, expected uint64) ([]ImplementationOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	params := &lsproto.ImplementationParams{
+		TextDocument: lsproto.TextDocumentIdentifier{Uri: lsproto.DocumentUri(uri)},
+		Position:     lspPositionForOffset(d.text, offUtf16),
+	}
+	resp, err := svc.ProvideImplementations(e.ctx, params, nil)
+	if err != nil {
+		return nil, err
+	}
+	locs := extractLocations(resp)
+	out := make([]ImplementationOut, 0, len(locs))
+	for _, loc := range locs {
+		tURI := string(loc.Uri)
+		tText := d.text
+		if tURI != uri {
+			if td, e2 := e.doc(tURI); e2 == nil {
+				tText = td.text
+			}
+		}
+		s, en := lspRangeToOffsets(tText, loc.Range)
+		out = append(out, ImplementationOut{URI: tURI, StartUtf16: s, EndUtf16: en, NodeID: stableNodeID(tURI, s)})
+	}
+	return out, nil
+}
+
+// InlayHints 返回全文范围内的内联提示（参数名 / 变量类型 / 返回类型）。
+// 偏好在 NewEngine 里已显式开启；Kind 1=类型、2=参数名（LSP InlayHintKind）。
+func (e *Engine) InlayHints(uri string, expected uint64) ([]InlayHintOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	rng := lsproto.Range{
+		Start: lsproto.Position{Line: 0, Character: 0},
+		End:   lspPositionForOffset(d.text, len(d.text)),
+	}
+	resp, err := svc.ProvideInlayHint(e.ctx, &lsproto.InlayHintParams{
+		TextDocument: lsproto.TextDocumentIdentifier{Uri: lsproto.DocumentUri(uri)},
+		Range:        rng,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]InlayHintOut, 0)
+	if resp.InlayHints != nil {
+		for _, h := range *resp.InlayHints {
+			if h == nil {
+				continue
+			}
+			off := lspOffsetForPosition(d.text, lspPosition{Line: int(h.Position.Line), Character: int(h.Position.Character)})
+			kind := 0
+			if h.Kind != nil {
+				kind = int(*h.Kind)
+			}
+			out = append(out, InlayHintOut{
+				PositionUtf16: off,
+				Label:         inlayLabelText(h.Label),
+				Kind:          kind,
+				NodeID:        stableNodeID(uri, off),
+			})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PositionUtf16 < out[j].PositionUtf16 })
 	return out, nil
 }
 

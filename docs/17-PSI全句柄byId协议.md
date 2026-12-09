@@ -552,3 +552,32 @@ tag 隔离不受影响、全绿 + vet 干净。语义 nodeId 仍是 inproc 的 `
   最终回退为"只加测试能力、保留跨进程现状"。
 - 因此本轮**未改** `service.go` / `cmd/tsgoserver`（曾加的跨进程 Hover 已撤销）。
   inproc 语义引擎是能力验证与回归测试载体，不是生产 server。
+
+## 22. tsgo 语义能力补齐：实现跳转 + 格式化 + inlay hints（2026-12-09）
+
+用户："可以，跳转/格式化/inlay hints 你都做吧"。承接 §21「底层支持但本轮不加」的三项，
+全部在 inproc 侧补齐（build tag `tsgo_inproc`，fork module 内 go test），**不碰生产跨进程**。
+
+**本轮改动**（`runtime-go/tsgo/inproc/`）：
+- `engine.go`：新增三个契约方法 + 对应 Out 结构——
+  - `Format`：`ProvideFormatDocument(uri, FormattingOptions{TabSize:4,InsertSpaces:true})`，
+    复用 `TextEditOut`，编辑按 offset 降序返回（便于从后往前应用）。
+  - `Implementation`：`ProvideImplementations(params, orchestrator=nil)`——
+    `handleCrossProject` 在 orchestrator==nil 时走单项目路径，无需构造 CrossProjectOrchestrator。
+    复用 `extractLocations`（ImplementationResponse 与 Definition 同为 union 别名）。
+  - `InlayHints`：`ProvideInlayHint(全文 range)`；因 fork 默认 inlay 偏好全关
+    （`isAnyInlayHintEnabled` 直接返回空），在 `NewEngine` 里 `session.Configure(prefs)`
+    显式开启参数名/变量类型/函数返回类型三类偏好。
+- `helpers.go`：新增 `inlayLabelText`，从 `StringOrInlayHintLabelParts` 联合类型提纯文本
+  （string 优先，否则拼 `InlayHintLabelPart.Value`）。
+- `InlayHintOut.Kind` 对齐 LSP：`1=类型`（如 `: number`）、`2=参数名`（如 `a:`）。
+- `engine_semantic_test.go`：3 个硬断言测试——
+  - `TestTsgoSemanticImplementation`：接口方法 foo → 精确跳到 class C 的 foo 实现。
+  - `TestTsgoSemanticFormat`：裸函数体应用编辑后出现 `function f() {` 与 4 空格缩进 return。
+  - `TestTsgoSemanticInlayHints`：参数名提示 a:/b:（kind=2）+ 类型提示 `: number`（kind=1）。
+- 探针阶段先验证真实输出形态再写断言（避免臆测 kind 方向：初把 1/2 写反，按探针结果修正）。
+
+**回归结果**：`run_semantic_regression.sh` 9 个 `TestTsgoSemantic*` 硬断言测试全过
+（Definition/References、Diagnose/Rename/Tokens、Hover/Complete、签名/符号/折叠、
+TypeDefinition、版本拒绝、Implementation、Format、InlayHints），退出码 0。
+生产 `service.go` / `cmd/tsgoserver` 仍未改动。

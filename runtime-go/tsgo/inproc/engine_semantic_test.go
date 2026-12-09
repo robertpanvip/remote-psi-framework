@@ -284,3 +284,126 @@ func TestTsgoSemanticStaleVersionRejection(t *testing.T) {
 		t.Fatal("stale version 999 was not rejected")
 	}
 }
+
+// TestTsgoSemanticImplementation 验证「实现跳转」：在接口方法名上调用
+// ProvideImplementations，应精确跳到 class C 的 foo 实现（而非返回空）。
+func TestTsgoSemanticImplementation(t *testing.T) {
+	e := NewEngine()
+	const uri = "file:///home/projects/p/src/impl.ts"
+	src := "interface I { foo(): void }\n" +
+		"class C implements I { foo(): void {} }\n" +
+		"const x: I = new C();\n" +
+		"x.foo();\n"
+	if err := e.OpenDocument(uri, src, 1); err != nil {
+		e.Close()
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	// 接口方法声明 foo 的名字起点。
+	ifaceOff := strings.Index(src, "interface I { foo") + len("interface I { ")
+	impls, err := e.Implementation(uri, ifaceOff+1, 1)
+	if err != nil {
+		t.Fatalf("Implementation: %v", err)
+	}
+	if len(impls) == 0 {
+		t.Fatal("Implementation returned 0 targets for an interface method")
+	}
+	// 期望跳到 class C 里 foo 的名字（offset 14+ ... 用 strings.Index 精确定位）。
+	wantStart := strings.Index(src, "class C implements I { foo") + len("class C implements I { ")
+	found := false
+	for _, im := range impls {
+		if im.StartUtf16 == wantStart && im.EndUtf16 == wantStart+3 {
+			found = true
+		}
+		if im.NodeID == 0 {
+			t.Fatalf("Implementation.NodeID is 0 at [%d,%d)", im.StartUtf16, im.EndUtf16)
+		}
+		if im.StartUtf16 < 0 || im.EndUtf16 > len(src) || im.StartUtf16 >= im.EndUtf16 {
+			t.Fatalf("Implementation invalid range [%d,%d)", im.StartUtf16, im.EndUtf16)
+		}
+	}
+	if !found {
+		t.Fatalf("implementation target [%d,%d) not found in %+v", wantStart, wantStart+3, impls)
+	}
+}
+
+// TestTsgoSemanticFormat 验证「格式化」：未缩进的函数体应产生文本编辑，
+// 应用编辑后 return 行被补上 4 空格缩进、花括号前补空格。
+func TestTsgoSemanticFormat(t *testing.T) {
+	e := NewEngine()
+	const uri = "file:///home/projects/p/src/fmt.ts"
+	src := "function f(){\nreturn 1;\n}\n"
+	if err := e.OpenDocument(uri, src, 1); err != nil {
+		e.Close()
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	edits, err := e.Format(uri, 1)
+	if err != nil {
+		t.Fatalf("Format: %v", err)
+	}
+	if len(edits) == 0 {
+		t.Fatal("Format returned 0 edits for an unindented function body")
+	}
+	// 编辑按 offset 降序，从后往前应用（文档头部插入不影响后续 offset）。
+	out := src
+	for _, ed := range edits {
+		if ed.StartUtf16 < 0 || ed.EndUtf16 > len(out) || ed.StartUtf16 > ed.EndUtf16 {
+			t.Fatalf("format edit has invalid range [%d,%d)", ed.StartUtf16, ed.EndUtf16)
+		}
+		out = out[:ed.StartUtf16] + ed.Replacement + out[ed.EndUtf16:]
+	}
+	if !strings.Contains(out, "function f() {") {
+		t.Fatalf("formatted output missing space before brace: %q", out)
+	}
+	if !strings.Contains(out, "    return 1;") {
+		t.Fatalf("formatted output missing indented return: %q", out)
+	}
+}
+
+// TestTsgoSemanticInlayHints 验证「内联提示」：参数名提示（kind=2，label a:/b:）
+// 与变量类型提示（kind=1，label ": number"）都要出现，且位置/nodeId 合法。
+func TestTsgoSemanticInlayHints(t *testing.T) {
+	e := NewEngine()
+	const uri = "file:///home/projects/p/src/inlay.ts"
+	src := "function add(a: number, b: number): number { return a + b; }\n" +
+		"const total = add(1, 2);\n"
+	if err := e.OpenDocument(uri, src, 1); err != nil {
+		e.Close()
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	hints, err := e.InlayHints(uri, 1)
+	if err != nil {
+		t.Fatalf("InlayHints: %v", err)
+	}
+	if len(hints) == 0 {
+		t.Fatal("InlayHints returned 0 (preferences not enabled?)")
+	}
+	paramNames, typeHints := map[string]bool{}, 0
+	for _, h := range hints {
+		if h.Label == "" {
+			t.Fatal("inlay hint has empty label")
+		}
+		if h.NodeID == 0 {
+			t.Fatalf("inlay hint %q has NodeID 0", h.Label)
+		}
+		if h.PositionUtf16 < 0 || h.PositionUtf16 > len(src) {
+			t.Fatalf("inlay hint %q invalid position %d", h.Label, h.PositionUtf16)
+		}
+		if h.Kind == 2 {
+			paramNames[h.Label] = true
+		} else if h.Kind == 1 {
+			typeHints++
+		}
+	}
+	if !paramNames["a:"] || !paramNames["b:"] {
+		t.Fatalf("parameter-name hints a:/b: missing; got %v (all=%+v)", paramNames, hints)
+	}
+	if typeHints == 0 {
+		t.Fatalf("type hint (kind=1) missing; got %+v", hints)
+	}
+}

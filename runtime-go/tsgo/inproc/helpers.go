@@ -6,6 +6,7 @@ package inproc
 import (
 	"context"
 	"strconv"
+	"strings"
 
 	"github.com/microsoft/typescript-go/internal/lsp/lsproto"
 )
@@ -129,4 +130,22 @@ func extractLocations(resp lsproto.DefinitionResponse) []lsproto.Location {
 		}
 	}
 	return out
+}
+
+// inlayLabelText 从 InlayHint.label 的联合类型里取纯文本：
+// 直接 string 优先；否则把 InlayHintLabelPart 的 Value 依次拼接。
+func inlayLabelText(label lsproto.StringOrInlayHintLabelParts) string {
+	if label.String != nil {
+		return *label.String
+	}
+	if label.InlayHintLabelParts != nil {
+		var b strings.Builder
+		for _, part := range *label.InlayHintLabelParts {
+			if part != nil {
+				b.WriteString(part.Value)
+			}
+		}
+		return b.String()
+	}
+	return ""
 }
