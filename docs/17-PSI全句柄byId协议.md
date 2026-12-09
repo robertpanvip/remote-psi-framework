@@ -711,3 +711,20 @@ pprof 显示分配热点：`&NodeRecord{}` 每节点一次 + `EncodeNode` 每节
 **仍有但不选**：pprof 显示 Build 剩余 CPU 热点是 `idToIndex`/`lastChild` 两个 map
 （`mapaccess2_fast64` 26% + `mapassign_fast64` 21% + hash/evacuate）。把它们改成更紧凑
 结构（数组直索引/预分配桶）是算法层改动，收益更大但需单独评估正确性——记录为下一候选。
+
+## 27. 第四门移植语言 JSON 接入（2026-12-09）
+
+用户："再移植一门语言呢，你判断选择。"——选定 **JSON**（IDEA 2026.2 bundled 插件
+`com.intellij.modules.json`），延续「IDEA 官方 PSI → Go 移植 → 逐字节 parity → 接入本地
+对象树」范式（详见 docs/22）。选它的依据：嵌套结构（OBJECT/ARRAY）+ 复合 PROPERTY，
+与 TOML 的扁平结构互补，可验证对象树更深层投影；ground truth 经 javap 确认反射签名
+与 TOML 模板一致、可达。
+
+- Go 侧 `runtime-go/json/`（lexer/parser/snapshot）；20 用例与官方插件 dump 逐字节
+  parity（`TestParityWithIDEA` 19/19 通过，token 100%），修正 5 个真实行为点（顶层 comment
+  不包 error、缺 value/缺冒号的 PROPERTY 区间、冒号前空白归属、ARRAY 双逗号恢复）。
+- `languageId=5`（docs/03 已补）；`semantic/json_bridge_test.go` 三项硬断言：对象树可建、
+  nodeId 跨 snapshotId 稳定、结构 op 本地短路零 IPC 且 == 对象树直读。
+- 范围 = 结构层，与 §18/§19 一致；语义（schema 跳转）不在本轮。
+
+**至此四门移植语言（tsgo / simplelang / toml / json）接入**本地对象树链路。

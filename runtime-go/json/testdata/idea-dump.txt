@@ -1,0 +1,240 @@
+=== SRC "{}" ===
+TREE: (FILE [0,2) "{}" (OBJECT [0,2) "{}" ({ [0,1) "{") (} [1,2) "}")))
+TOKENS:
+{[0,1) "{"
+}[1,2) "}"
+=== SRC "{\"a\": 1}" ===
+TREE: (FILE [0,8) "{\"a\": 1}" (OBJECT [0,8) "{\"a\": 1}" ({ [0,1) "{") (PROPERTY [1,7) "\"a\": 1" (STRING_LITERAL [1,4) "\"a\"" (DOUBLE_QUOTED_STRING [1,4) "\"a\"")) (: [4,5) ":") (WHITE_SPACE [5,6) " ") (NUMBER_LITERAL [6,7) "1" (NUMBER [6,7) "1"))) (} [7,8) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,4) "\"a\""
+:[4,5) ":"
+WHITE_SPACE[5,6) " "
+NUMBER[6,7) "1"
+}[7,8) "}"
+=== SRC "{\"name\": \"Tom\", \"age\": 30, \"ok\": true, \"x\": null}" ===
+TREE: (FILE [0,49) "{\"name\": \"Tom\", \"age\": 30, \"ok\": true, \"x\": null}" (OBJECT [0,49) "{\"name\": \"Tom\", \"age\": 30, \"ok\": true, \"x\": null}" ({ [0,1) "{") (PROPERTY [1,14) "\"name\": \"Tom\"" (STRING_LITERAL [1,7) "\"name\"" (DOUBLE_QUOTED_STRING [1,7) "\"name\"")) (: [7,8) ":") (WHITE_SPACE [8,9) " ") (STRING_LITERAL [9,14) "\"Tom\"" (DOUBLE_QUOTED_STRING [9,14) "\"Tom\""))) (, [14,15) ",") (WHITE_SPACE [15,16) " ") (PROPERTY [16,25) "\"age\": 30" (STRING_LITERAL [16,21) "\"age\"" (DOUBLE_QUOTED_STRING [16,21) "\"age\"")) (: [21,22) ":") (WHITE_SPACE [22,23) " ") (NUMBER_LITERAL [23,25) "30" (NUMBER [23,25) "30"))) (, [25,26) ",") (WHITE_SPACE [26,27) " ") (PROPERTY [27,37) "\"ok\": true" (STRING_LITERAL [27,31) "\"ok\"" (DOUBLE_QUOTED_STRING [27,31) "\"ok\"")) (: [31,32) ":") (WHITE_SPACE [32,33) " ") (BOOLEAN_LITERAL [33,37) "true" (true [33,37) "true"))) (, [37,38) ",") (WHITE_SPACE [38,39) " ") (PROPERTY [39,48) "\"x\": null" (STRING_LITERAL [39,42) "\"x\"" (DOUBLE_QUOTED_STRING [39,42) "\"x\"")) (: [42,43) ":") (WHITE_SPACE [43,44) " ") (NULL_LITERAL [44,48) "null" (null [44,48) "null"))) (} [48,49) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,7) "\"name\""
+:[7,8) ":"
+WHITE_SPACE[8,9) " "
+DOUBLE_QUOTED_STRING[9,14) "\"Tom\""
+,[14,15) ","
+WHITE_SPACE[15,16) " "
+DOUBLE_QUOTED_STRING[16,21) "\"age\""
+:[21,22) ":"
+WHITE_SPACE[22,23) " "
+NUMBER[23,25) "30"
+,[25,26) ","
+WHITE_SPACE[26,27) " "
+DOUBLE_QUOTED_STRING[27,31) "\"ok\""
+:[31,32) ":"
+WHITE_SPACE[32,33) " "
+true[33,37) "true"
+,[37,38) ","
+WHITE_SPACE[38,39) " "
+DOUBLE_QUOTED_STRING[39,42) "\"x\""
+:[42,43) ":"
+WHITE_SPACE[43,44) " "
+null[44,48) "null"
+}[48,49) "}"
+=== SRC "[1, 2, 3]" ===
+TREE: (FILE [0,9) "[1, 2, 3]" (ARRAY [0,9) "[1, 2, 3]" ([ [0,1) "[") (NUMBER_LITERAL [1,2) "1" (NUMBER [1,2) "1")) (, [2,3) ",") (WHITE_SPACE [3,4) " ") (NUMBER_LITERAL [4,5) "2" (NUMBER [4,5) "2")) (, [5,6) ",") (WHITE_SPACE [6,7) " ") (NUMBER_LITERAL [7,8) "3" (NUMBER [7,8) "3")) (] [8,9) "]")))
+TOKENS:
+[[0,1) "["
+NUMBER[1,2) "1"
+,[2,3) ","
+WHITE_SPACE[3,4) " "
+NUMBER[4,5) "2"
+,[5,6) ","
+WHITE_SPACE[6,7) " "
+NUMBER[7,8) "3"
+][8,9) "]"
+=== SRC "{\"a\": [1, 2, {\"b\": false}], \"c\": {\"d\": \"deep\"}}" ===
+TREE: (FILE [0,47) "{\"a\": [1, 2, {\"b\": false}], \"c\": {\"d\": \"deep\"}}" (OBJECT [0,47) "{\"a\": [1, 2, {\"b\": false}], \"c\": {\"d\": \"deep\"}}" ({ [0,1) "{") (PROPERTY [1,26) "\"a\": [1, 2, {\"b\": false}]" (STRING_LITERAL [1,4) "\"a\"" (DOUBLE_QUOTED_STRING [1,4) "\"a\"")) (: [4,5) ":") (WHITE_SPACE [5,6) " ") (ARRAY [6,26) "[1, 2, {\"b\": false}]" ([ [6,7) "[") (NUMBER_LITERAL [7,8) "1" (NUMBER [7,8) "1")) (, [8,9) ",") (WHITE_SPACE [9,10) " ") (NUMBER_LITERAL [10,11) "2" (NUMBER [10,11) "2")) (, [11,12) ",") (WHITE_SPACE [12,13) " ") (OBJECT [13,25) "{\"b\": false}" ({ [13,14) "{") (PROPERTY [14,24) "\"b\": false" (STRING_LITERAL [14,17) "\"b\"" (DOUBLE_QUOTED_STRING [14,17) "\"b\"")) (: [17,18) ":") (WHITE_SPACE [18,19) " ") (BOOLEAN_LITERAL [19,24) "false" (false [19,24) "false"))) (} [24,25) "}")) (] [25,26) "]"))) (, [26,27) ",") (WHITE_SPACE [27,28) " ") (PROPERTY [28,46) "\"c\": {\"d\": \"deep\"}" (STRING_LITERAL [28,31) "\"c\"" (DOUBLE_QUOTED_STRING [28,31) "\"c\"")) (: [31,32) ":") (WHITE_SPACE [32,33) " ") (OBJECT [33,46) "{\"d\": \"deep\"}" ({ [33,34) "{") (PROPERTY [34,45) "\"d\": \"deep\"" (STRING_LITERAL [34,37) "\"d\"" (DOUBLE_QUOTED_STRING [34,37) "\"d\"")) (: [37,38) ":") (WHITE_SPACE [38,39) " ") (STRING_LITERAL [39,45) "\"deep\"" (DOUBLE_QUOTED_STRING [39,45) "\"deep\""))) (} [45,46) "}"))) (} [46,47) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,4) "\"a\""
+:[4,5) ":"
+WHITE_SPACE[5,6) " "
+[[6,7) "["
+NUMBER[7,8) "1"
+,[8,9) ","
+WHITE_SPACE[9,10) " "
+NUMBER[10,11) "2"
+,[11,12) ","
+WHITE_SPACE[12,13) " "
+{[13,14) "{"
+DOUBLE_QUOTED_STRING[14,17) "\"b\""
+:[17,18) ":"
+WHITE_SPACE[18,19) " "
+false[19,24) "false"
+}[24,25) "}"
+][25,26) "]"
+,[26,27) ","
+WHITE_SPACE[27,28) " "
+DOUBLE_QUOTED_STRING[28,31) "\"c\""
+:[31,32) ":"
+WHITE_SPACE[32,33) " "
+{[33,34) "{"
+DOUBLE_QUOTED_STRING[34,37) "\"d\""
+:[37,38) ":"
+WHITE_SPACE[38,39) " "
+DOUBLE_QUOTED_STRING[39,45) "\"deep\""
+}[45,46) "}"
+}[46,47) "}"
+=== SRC "{\"nested\": {\"arr\": [{\"k\": \"v\"}, {\"k\": \"v2\"}]}}" ===
+TREE: (FILE [0,46) "{\"nested\": {\"arr\": [{\"k\": \"v\"}, {\"k\": \"v2\"}]}}" (OBJECT [0,46) "{\"nested\": {\"arr\": [{\"k\": \"v\"}, {\"k\": \"v2\"}]}}" ({ [0,1) "{") (PROPERTY [1,45) "\"nested\": {\"arr\": [{\"k\": \"v\"}, {\"k\": \"v2\"}]}" (STRING_LITERAL [1,9) "\"nested\"" (DOUBLE_QUOTED_STRING [1,9) "\"nested\"")) (: [9,10) ":") (WHITE_SPACE [10,11) " ") (OBJECT [11,45) "{\"arr\": [{\"k\": \"v\"}, {\"k\": \"v2\"}]}" ({ [11,12) "{") (PROPERTY [12,44) "\"arr\": [{\"k\": \"v\"}, {\"k\": \"v2\"}]" (STRING_LITERAL [12,17) "\"arr\"" (DOUBLE_QUOTED_STRING [12,17) "\"arr\"")) (: [17,18) ":") (WHITE_SPACE [18,19) " ") (ARRAY [19,44) "[{\"k\": \"v\"}, {\"k\": \"v2\"}]" ([ [19,20) "[") (OBJECT [20,30) "{\"k\": \"v\"}" ({ [20,21) "{") (PROPERTY [21,29) "\"k\": \"v\"" (STRING_LITERAL [21,24) "\"k\"" (DOUBLE_QUOTED_STRING [21,24) "\"k\"")) (: [24,25) ":") (WHITE_SPACE [25,26) " ") (STRING_LITERAL [26,29) "\"v\"" (DOUBLE_QUOTED_STRING [26,29) "\"v\""))) (} [29,30) "}")) (, [30,31) ",") (WHITE_SPACE [31,32) " ") (OBJECT [32,43) "{\"k\": \"v2\"}" ({ [32,33) "{") (PROPERTY [33,42) "\"k\": \"v2\"" (STRING_LITERAL [33,36) "\"k\"" (DOUBLE_QUOTED_STRING [33,36) "\"k\"")) (: [36,37) ":") (WHITE_SPACE [37,38) " ") (STRING_LITERAL [38,42) "\"v2\"" (DOUBLE_QUOTED_STRING [38,42) "\"v2\""))) (} [42,43) "}")) (] [43,44) "]"))) (} [44,45) "}"))) (} [45,46) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,9) "\"nested\""
+:[9,10) ":"
+WHITE_SPACE[10,11) " "
+{[11,12) "{"
+DOUBLE_QUOTED_STRING[12,17) "\"arr\""
+:[17,18) ":"
+WHITE_SPACE[18,19) " "
+[[19,20) "["
+{[20,21) "{"
+DOUBLE_QUOTED_STRING[21,24) "\"k\""
+:[24,25) ":"
+WHITE_SPACE[25,26) " "
+DOUBLE_QUOTED_STRING[26,29) "\"v\""
+}[29,30) "}"
+,[30,31) ","
+WHITE_SPACE[31,32) " "
+{[32,33) "{"
+DOUBLE_QUOTED_STRING[33,36) "\"k\""
+:[36,37) ":"
+WHITE_SPACE[37,38) " "
+DOUBLE_QUOTED_STRING[38,42) "\"v2\""
+}[42,43) "}"
+][43,44) "]"
+}[44,45) "}"
+}[45,46) "}"
+=== SRC "{\"s\": \"line\\nquote\\\"tab\\t\"}" ===
+TREE: (FILE [0,27) "{\"s\": \"line\\nquote\\\"tab\\t\"}" (OBJECT [0,27) "{\"s\": \"line\\nquote\\\"tab\\t\"}" ({ [0,1) "{") (PROPERTY [1,26) "\"s\": \"line\\nquote\\\"tab\\t\"" (STRING_LITERAL [1,4) "\"s\"" (DOUBLE_QUOTED_STRING [1,4) "\"s\"")) (: [4,5) ":") (WHITE_SPACE [5,6) " ") (STRING_LITERAL [6,26) "\"line\\nquote\\\"tab\\t\"" (DOUBLE_QUOTED_STRING [6,26) "\"line\\nquote\\\"tab\\t\""))) (} [26,27) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,4) "\"s\""
+:[4,5) ":"
+WHITE_SPACE[5,6) " "
+DOUBLE_QUOTED_STRING[6,26) "\"line\\nquote\\\"tab\\t\""
+}[26,27) "}"
+=== SRC "{\"unicode\": \"加法😀\", \"k\": \"\\u0041\"}" ===
+TREE: (FILE [0,34) "{\"unicode\": \"加法😀\", \"k\": \"\\u0041\"}" (OBJECT [0,34) "{\"unicode\": \"加法😀\", \"k\": \"\\u0041\"}" ({ [0,1) "{") (PROPERTY [1,18) "\"unicode\": \"加法😀\"" (STRING_LITERAL [1,10) "\"unicode\"" (DOUBLE_QUOTED_STRING [1,10) "\"unicode\"")) (: [10,11) ":") (WHITE_SPACE [11,12) " ") (STRING_LITERAL [12,18) "\"加法😀\"" (DOUBLE_QUOTED_STRING [12,18) "\"加法😀\""))) (, [18,19) ",") (WHITE_SPACE [19,20) " ") (PROPERTY [20,33) "\"k\": \"\\u0041\"" (STRING_LITERAL [20,23) "\"k\"" (DOUBLE_QUOTED_STRING [20,23) "\"k\"")) (: [23,24) ":") (WHITE_SPACE [24,25) " ") (STRING_LITERAL [25,33) "\"\\u0041\"" (DOUBLE_QUOTED_STRING [25,33) "\"\\u0041\""))) (} [33,34) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,10) "\"unicode\""
+:[10,11) ":"
+WHITE_SPACE[11,12) " "
+DOUBLE_QUOTED_STRING[12,18) "\"加法😀\""
+,[18,19) ","
+WHITE_SPACE[19,20) " "
+DOUBLE_QUOTED_STRING[20,23) "\"k\""
+:[23,24) ":"
+WHITE_SPACE[24,25) " "
+DOUBLE_QUOTED_STRING[25,33) "\"\\u0041\""
+}[33,34) "}"
+=== SRC "{ \"a\": 1 , \"b\" : 2 }" ===
+TREE: (FILE [0,20) "{ \"a\": 1 , \"b\" : 2 }" (OBJECT [0,20) "{ \"a\": 1 , \"b\" : 2 }" ({ [0,1) "{") (WHITE_SPACE [1,2) " ") (PROPERTY [2,8) "\"a\": 1" (STRING_LITERAL [2,5) "\"a\"" (DOUBLE_QUOTED_STRING [2,5) "\"a\"")) (: [5,6) ":") (WHITE_SPACE [6,7) " ") (NUMBER_LITERAL [7,8) "1" (NUMBER [7,8) "1"))) (WHITE_SPACE [8,9) " ") (, [9,10) ",") (WHITE_SPACE [10,11) " ") (PROPERTY [11,18) "\"b\" : 2" (STRING_LITERAL [11,14) "\"b\"" (DOUBLE_QUOTED_STRING [11,14) "\"b\"")) (WHITE_SPACE [14,15) " ") (: [15,16) ":") (WHITE_SPACE [16,17) " ") (NUMBER_LITERAL [17,18) "2" (NUMBER [17,18) "2"))) (WHITE_SPACE [18,19) " ") (} [19,20) "}")))
+TOKENS:
+{[0,1) "{"
+WHITE_SPACE[1,2) " "
+DOUBLE_QUOTED_STRING[2,5) "\"a\""
+:[5,6) ":"
+WHITE_SPACE[6,7) " "
+NUMBER[7,8) "1"
+WHITE_SPACE[8,9) " "
+,[9,10) ","
+WHITE_SPACE[10,11) " "
+DOUBLE_QUOTED_STRING[11,14) "\"b\""
+WHITE_SPACE[14,15) " "
+:[15,16) ":"
+WHITE_SPACE[16,17) " "
+NUMBER[17,18) "2"
+WHITE_SPACE[18,19) " "
+}[19,20) "}"
+=== SRC "// comment\n{\"a\": 1}\n/* block */" ===
+TREE: (FILE [0,31) "// comment\n{\"a\": 1}\n/* block */" (LINE_COMMENT [0,10) "// comment") (WHITE_SPACE [10,11) "\n") (OBJECT [11,19) "{\"a\": 1}" ({ [11,12) "{") (PROPERTY [12,18) "\"a\": 1" (STRING_LITERAL [12,15) "\"a\"" (DOUBLE_QUOTED_STRING [12,15) "\"a\"")) (: [15,16) ":") (WHITE_SPACE [16,17) " ") (NUMBER_LITERAL [17,18) "1" (NUMBER [17,18) "1"))) (} [18,19) "}")) (WHITE_SPACE [19,20) "\n") (BLOCK_COMMENT [20,31) "/* block */"))
+TOKENS:
+LINE_COMMENT[0,10) "// comment"
+WHITE_SPACE[10,11) "\n"
+{[11,12) "{"
+DOUBLE_QUOTED_STRING[12,15) "\"a\""
+:[15,16) ":"
+WHITE_SPACE[16,17) " "
+NUMBER[17,18) "1"
+}[18,19) "}"
+WHITE_SPACE[19,20) "\n"
+BLOCK_COMMENT[20,31) "/* block */"
+=== SRC "{\"trailing\": 1,}" ===
+TREE: (FILE [0,16) "{\"trailing\": 1,}" (OBJECT [0,16) "{\"trailing\": 1,}" ({ [0,1) "{") (PROPERTY [1,14) "\"trailing\": 1" (STRING_LITERAL [1,11) "\"trailing\"" (DOUBLE_QUOTED_STRING [1,11) "\"trailing\"")) (: [11,12) ":") (WHITE_SPACE [12,13) " ") (NUMBER_LITERAL [13,14) "1" (NUMBER [13,14) "1"))) (, [14,15) ",") (} [15,16) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,11) "\"trailing\""
+:[11,12) ":"
+WHITE_SPACE[12,13) " "
+NUMBER[13,14) "1"
+,[14,15) ","
+}[15,16) "}"
+=== SRC "{\"broken\": }" ===
+TREE: (FILE [0,12) "{\"broken\": }" (OBJECT [0,12) "{\"broken\": }" ({ [0,1) "{") (PROPERTY [1,10) "\"broken\":" (STRING_LITERAL [1,9) "\"broken\"" (DOUBLE_QUOTED_STRING [1,9) "\"broken\"")) (: [9,10) ":") (ERROR_ELEMENT [10,10) "")) (WHITE_SPACE [10,11) " ") (} [11,12) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,9) "\"broken\""
+:[9,10) ":"
+WHITE_SPACE[10,11) " "
+}[11,12) "}"
+=== SRC "{\"a\" 1}" ===
+TREE: (FILE [0,7) "{\"a\" 1}" (OBJECT [0,7) "{\"a\" 1}" ({ [0,1) "{") (PROPERTY [1,4) "\"a\"" (STRING_LITERAL [1,4) "\"a\"" (DOUBLE_QUOTED_STRING [1,4) "\"a\"")) (ERROR_ELEMENT [4,4) "")) (WHITE_SPACE [4,5) " ") (PROPERTY [5,6) "1" (NUMBER_LITERAL [5,6) "1" (NUMBER [5,6) "1")) (ERROR_ELEMENT [6,6) "")) (} [6,7) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,4) "\"a\""
+WHITE_SPACE[4,5) " "
+NUMBER[5,6) "1"
+}[6,7) "}"
+=== SRC "[1,,2]" ===
+TREE: (FILE [0,6) "[1,,2]" (ARRAY [0,6) "[1,,2]" ([ [0,1) "[") (NUMBER_LITERAL [1,2) "1" (NUMBER [1,2) "1")) (, [2,3) ",") (ERROR_ELEMENT [3,4) "," (, [3,4) ",")) (NUMBER_LITERAL [4,5) "2" (NUMBER [4,5) "2")) (] [5,6) "]")))
+TOKENS:
+[[0,1) "["
+NUMBER[1,2) "1"
+,[2,3) ","
+,[3,4) ","
+NUMBER[4,5) "2"
+][5,6) "]"
+=== SRC "{key: 1}" ===
+TREE: (FILE [0,8) "{key: 1}" (OBJECT [0,8) "{key: 1}" ({ [0,1) "{") (PROPERTY [1,7) "key: 1" (REFERENCE_EXPRESSION [1,4) "key" (IDENTIFIER [1,4) "key")) (: [4,5) ":") (WHITE_SPACE [5,6) " ") (NUMBER_LITERAL [6,7) "1" (NUMBER [6,7) "1"))) (} [7,8) "}")))
+TOKENS:
+{[0,1) "{"
+IDENTIFIER[1,4) "key"
+:[4,5) ":"
+WHITE_SPACE[5,6) " "
+NUMBER[6,7) "1"
+}[7,8) "}"
+=== SRC "\"just a string\"" ===
+TREE: (FILE [0,15) "\"just a string\"" (STRING_LITERAL [0,15) "\"just a string\"" (DOUBLE_QUOTED_STRING [0,15) "\"just a string\"")))
+TOKENS:
+DOUBLE_QUOTED_STRING[0,15) "\"just a string\""
+=== SRC "123" ===
+TREE: (FILE [0,3) "123" (NUMBER_LITERAL [0,3) "123" (NUMBER [0,3) "123")))
+TOKENS:
+NUMBER[0,3) "123"
+=== SRC "true" ===
+TREE: (FILE [0,4) "true" (BOOLEAN_LITERAL [0,4) "true" (true [0,4) "true")))
+TOKENS:
+true[0,4) "true"
+=== SRC "{\"a\":1}{\"b\":2}" ===
+TREE: (FILE [0,14) "{\"a\":1}{\"b\":2}" (OBJECT [0,7) "{\"a\":1}" ({ [0,1) "{") (PROPERTY [1,6) "\"a\":1" (STRING_LITERAL [1,4) "\"a\"" (DOUBLE_QUOTED_STRING [1,4) "\"a\"")) (: [4,5) ":") (NUMBER_LITERAL [5,6) "1" (NUMBER [5,6) "1"))) (} [6,7) "}")) (OBJECT [7,14) "{\"b\":2}" ({ [7,8) "{") (PROPERTY [8,13) "\"b\":2" (STRING_LITERAL [8,11) "\"b\"" (DOUBLE_QUOTED_STRING [8,11) "\"b\"")) (: [11,12) ":") (NUMBER_LITERAL [12,13) "2" (NUMBER [12,13) "2"))) (} [13,14) "}")))
+TOKENS:
+{[0,1) "{"
+DOUBLE_QUOTED_STRING[1,4) "\"a\""
+:[4,5) ":"
+NUMBER[5,6) "1"
+}[6,7) "}"
+{[7,8) "{"
+DOUBLE_QUOTED_STRING[8,11) "\"b\""
+:[11,12) ":"
+NUMBER[12,13) "2"
+}[13,14) "}"
