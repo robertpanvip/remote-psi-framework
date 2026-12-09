@@ -201,3 +201,65 @@ func TestServiceDefinitionNearbyStar(t *testing.T) {
 		t.Fatalf("definition startUtf16 = %d, want 19（type T 声明锚点）", def.StartUtf16)
 	}
 }
+
+// TestServiceCrossFileDefinition 对标 gopls：PSI 侧经 gxcore.Workspace 跨文件跳定义。
+func TestServiceCrossFileDefinition(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriA, uriB = "file:///cross_a.gx", "file:///cross_b.gx"
+	srcA := "package main\n\ntype T int\n\nfunc helper() T { return 1 }\n"
+	srcB := "package main\n\nfunc use() T { return helper() }\n"
+	if _, err := svc.OpenDocument(uriA, srcA, 1, 9001, 9101); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriB, srcB, 1, 9002, 9102); err != nil { t.Fatal(err) }
+	helperCol := strings.Index(strings.Split(srcB, "\n")[2], "helper()") + 2
+	def, err := svc.DefinitionCrossFile(uriB, 2, helperCol)
+	if err != nil { t.Fatal(err) }
+	if def == nil || def.URI != uriA || def.Name != "helper" {
+		t.Fatalf("跨文件定义应跳 a.gx helper，得到 %+v", def)
+	}
+}
+
+// TestServiceCrossFileReferences PSI 侧跨文件引用：a.gx 声明 + b.gx 引用。
+func TestServiceCrossFileReferences(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriA, uriB = "file:///cr_a.gx", "file:///cr_b.gx"
+	srcA := "package main\n\nfunc helper() int { return 1 }\n\nfunc aUse() int { return helper() }\n"
+	srcB := "package main\n\nfunc bUse() int { return helper() }\n"
+	if _, err := svc.OpenDocument(uriA, srcA, 1, 9011, 9111); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriB, srcB, 1, 9012, 9112); err != nil { t.Fatal(err) }
+	declCol := strings.Index(strings.Split(srcA, "\n")[2], "helper") + 1
+	refs, err := svc.ReferencesCrossFile(uriA, 2, declCol)
+	if err != nil { t.Fatal(err) }
+	var sawA, sawB bool
+	for _, r := range refs {
+		if r.URI == uriA { sawA = true }
+		if r.URI == uriB { sawB = true }
+	}
+	if !sawA || !sawB {
+		t.Fatalf("跨文件引用应含 a.gx 与 b.gx，得到 %+v", refs)
+	}
+}
+
+// TestServiceCrossFileRename PSI 侧跨文件 rename 编辑。
+func TestServiceCrossFileRename(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriA, uriB = "file:///rn_a.gx", "file:///rn_b.gx"
+	srcA := "package main\n\nfunc helper() int { return 1 }\n"
+	srcB := "package main\n\nfunc use() int { return helper() }\n"
+	if _, err := svc.OpenDocument(uriA, srcA, 1, 9021, 9121); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriB, srcB, 1, 9022, 9122); err != nil { t.Fatal(err) }
+	declCol := strings.Index(strings.Split(srcA, "\n")[2], "helper") + 1
+	edits, err := svc.RenameCrossFile(uriA, 2, declCol, "assist")
+	if err != nil { t.Fatal(err) }
+	var sawA, sawB bool
+	for _, e := range edits {
+		if e.URI == uriA { sawA = true }
+		if e.URI == uriB { sawB = true }
+		if e.Replacement != "assist" { t.Fatalf("replacement = %q", e.Replacement) }
+		if e.EndUtf16-e.StartUtf16 != uint32(len("helper")) {
+			t.Fatalf("edit 区间应恰为 helper 长度 6，得到 %d", e.EndUtf16-e.StartUtf16)
+		}
+	}
+	if !sawA || !sawB {
+		t.Fatalf("跨文件 rename 应含 a.gx 与 b.gx，得到 %+v", edits)
+	}
+}

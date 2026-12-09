@@ -100,6 +100,10 @@ type response struct {
 	References     []gx.RefOut              `json:"references,omitempty"`
 	Usages         []uint64                 `json:"usages,omitempty"`
 	Edits          []gx.TextEditOut         `json:"edits,omitempty"`
+	// 跨文件扩展（P5）：结果带文件 URI，供 IDE 生成多文件 WorkspaceEdit。
+	FileDefinition *gx.FileDefOut       `json:"fileDefinition,omitempty"`
+	FileReferences []gx.FileRefOut      `json:"fileReferences,omitempty"`
+	FileEdits      []gx.FileTextEditOut `json:"fileEdits,omitempty"`
 	SemanticTokens []semantic.SemanticToken `json:"semanticTokens,omitempty"`
 	Symbols        []symbolOut              `json:"symbols,omitempty"`
 	Diagnostics    []struct{}               `json:"diagnostics,omitempty"`
@@ -267,6 +271,27 @@ func (s *server) dispatch(c *command) response {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
 		return withMeta(response{OK: true, References: refs, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "DEFINITION_XFILE": // 扩展：跨文件定义（同包别的文件也能跳转）
+		def, err := s.svc.DefinitionCrossFile(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, FileDefinition: def, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "REFERENCES_XFILE": // 扩展：跨文件引用
+		refs, err := s.svc.ReferencesCrossFile(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, FileReferences: refs, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "RENAME_XFILE": // 扩展：跨文件重命名
+		edits, err := s.svc.RenameCrossFile(c.URI, c.Line, c.ByteCol, c.NewName)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, FileEdits: edits, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
 
 	case "SNAPSHOT_PATH":
 		m, err := s.svc.Meta(c.URI)

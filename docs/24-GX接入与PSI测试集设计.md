@@ -592,7 +592,50 @@ framework `TestServiceDefinitionNearbyStar`（gx.Service.Definition 端到端）
 **依赖升级**：framework `runtime-go/go.mod` pseudo-version 升级
 `a3223e5` → `dfad8988e3d5`，使 PSI/gxserver 吃到新 parser。
 
-**提交**：gox-core `dfad898`（全量 37 包绿）；framework 待提交（全量 26 包绿）。
+**提交**：gox-core `dfad898`；framework `0425afe`（依赖升级 + PSI 守门 + 本节文档，
+全量 26 包绿）。两边均全量绿（gox-core 37 包）。
 
-**剩余 gap**：跨文件/跨包 references、控制流符号高亮、复杂类型推断——均需 GX 多文件
-语义索引 / 类型图进一步成熟，非 parser 层可解。
+### §10.9 跨文件 / 跨包语义（P5）
+
+用户要求补齐跨文件、跨包 references 与控制流高亮。本节落地**跨文件**部分；走
+"核心写 gox-core、LSP 与 PSI 共用"的既定架构，不新造 PSI 专用索引。
+
+**gxcore.Workspace**（`pkg/gxcore/workspace.go`）：把「同 package」的多份文档按插入
+顺序拼接成一份虚拟源码，在其上建单个 Query，再把查询结果（全局行号/偏移）映射回
+各自的 `(uri, 局部行, UTF-8 字节列, UTF-16 偏移)`。关键依据：prototype 实测
+`compiler.Bind` 吃拼接 tokens 后把所有 binding 放同一包作用域，`ResolveAt` 能解析
+到别的文件声明的包级符号；同名局部仍按各自函数/块作用域隔离（遮蔽正确）。**按
+package 声明分组**，不同包各自建组、绝不合并——避免把 main 与 foo 拼成一个作用域
+产生误解析。复用 Parse/Analyze/Query 全部精确边逻辑，不做按名全局扫描。
+
+**一个回退陷阱**：`Query.References` 对未解析符号（std/外部）返回 nil、对"已解析
+但无引用"返回空 slice；Workspace.references 必须透传 nil，否则吞掉 LSP 侧 std
+类型图回退路径。
+
+**LSP 接入**：Server 加 `gxWorkspace()` 惰性缓存（文档集合/内容变化 wsStamp++ 失效）；
+`definition`/`references` 改走 Workspace 精确边（单文档时退化为原 Query，零行为回归）；
+`workspaceRename` 从旧 typecheck 多文件类型图改为 Workspace 精确边——声明 + 同包引用
+全纳入，遮蔽由词法作用域隔离，负向符号（_/builtin/数字）仍落主流程词法守卫报错。
+单文档 rename 仍走主流程完整逻辑（含 enum 特殊形态）。
+
+**PSI 接入**：`gx.Service` 加 `DefinitionCrossFile`/`ReferencesCrossFile`/
+`RenameCrossFile`，返回带文件 URI 的 `FileDefOut`/`FileRefOut`/`FileTextEditOut`
+（区间为文档内 UTF-16，由 `gxcore.FileLoc.UTF16` 提供）；`workspace()` 读锁下取文档
+快照即释放、不缓存（PSI 请求频率低）。gxserver 新增扩展 op
+`DEFINITION_XFILE`/`REFERENCES_XFILE`/`RENAME_XFILE`（result 带 `fileDefinition`/
+`fileReferences`/`fileEdits`），不改现有 byId 契约。
+
+**验证**（TDD，先确认旧实现返回空/单文档再修）：gxcore 6 个（跨文件 def/refs/
+rename/遮蔽隔离/局部行映射/跨包隔离）；桌面 LSP 4 个（跨文件 def/refs/rename/
+遮蔽不牵连）；PSI 3 个（Service 跨文件 def/refs/rename 端到端）。全量：gox-core 37 包、
+framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `dfad8988e3d5` → `952522bf99dc`。
+
+**提交**：gox-core `952522b`；framework 本提交。
+
+**剩余 gap**：控制流符号高亮（for/break/continue/label）、复杂类型推断。控制流探查
+结论：GX parser 目前只给 `for` 建 `NForStmt`（body 未纳入，end 异常），`break`/
+`continue` 仅建成无名 `NExpr`、无引用边——需 parser 新建控制流节点 + 语义层建关联边，
+属独立工程。跨包**符号跳转**（import 别的包里的符号）本次未覆盖：本实现仅支持同包
+多文件；跨包依赖类型图的 import/index 能力，留待 GX 包索引成熟。

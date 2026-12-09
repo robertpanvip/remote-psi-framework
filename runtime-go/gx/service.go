@@ -309,3 +309,92 @@ func (s *Service) Symbols(uri string) ([]semantic.Symbol, error) {
 	}
 	return d.table.Symbols(), nil
 }
+
+// ---- 跨文件语义（docs/24 §10.9，P5）：核心在 gox-core 的 gxcore.Workspace，
+// PSI 与 LSP 共用同一套拼接 + 精确边逻辑；本层只把结果编码成 UTF-16 Snapshot 区间。
+
+// FileDefOut 是跨文件定义结果（带目标文件 URI）。
+type FileDefOut struct {
+	URI        string `json:"uri"`
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+	Name       string `json:"name,omitempty"`
+	Role       int    `json:"role,omitempty"`
+}
+
+// FileRefOut 是跨文件引用位置（带文件 URI）。
+type FileRefOut struct {
+	URI        string `json:"uri"`
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+}
+
+// FileTextEditOut 是跨文件重命名编辑（带文件 URI）。
+type FileTextEditOut struct {
+	URI         string `json:"uri"`
+	StartUtf16  uint32 `json:"startUtf16"`
+	EndUtf16    uint32 `json:"endUtf16"`
+	Replacement string `json:"replacement"`
+}
+
+// workspace 在已打开文档上构建跨文件查询视图。PSI 请求频率低，不缓存，
+// 读锁下取快照后立即释放——避免与 OpenDocument 写入竞争。
+func (s *Service) workspace() *gxcore.Workspace {
+	s.mu.RLock()
+	docs := make([]gxcore.WSDoc, 0, len(s.docs))
+	for uri, d := range s.docs {
+		docs = append(docs, gxcore.WSDoc{URI: uri, Src: d.text})
+	}
+	s.mu.RUnlock()
+	return gxcore.NewWorkspace(docs)
+}
+
+// DefinitionCrossFile 按 (uri, line, byteCol) 跨文件查定义（含同包别的文件）。
+func (s *Service) DefinitionCrossFile(uri string, line, byteCol int) (*FileDefOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	def := s.workspace().Definition(uri, line, byteCol)
+	if def == nil {
+		return nil, nil
+	}
+	return &FileDefOut{URI: def.Loc.URI, StartUtf16: uint32(def.Loc.UTF16),
+		EndUtf16: uint32(def.End.UTF16), Name: def.Name, Role: int(def.Role)}, nil
+}
+
+// ReferencesCrossFile 按 (uri, line, byteCol) 跨文件查全部引用（含同包别的文件）。
+func (s *Service) ReferencesCrossFile(uri string, line, byteCol int) ([]FileRefOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	refs := s.workspace().References(uri, line, byteCol)
+	out := make([]FileRefOut, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, FileRefOut{URI: r.Start.URI, StartUtf16: uint32(r.Start.UTF16), EndUtf16: uint32(r.End.UTF16)})
+	}
+	return out, nil
+}
+
+// RenameCrossFile 按 (uri, line, byteCol) 跨文件重命名：声明 + 同包引用全纳入。
+func (s *Service) RenameCrossFile(uri string, line, byteCol int, newName string) ([]FileTextEditOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	rt := s.workspace().RenameTargetAt(uri, line, byteCol)
+	if rt == nil {
+		return nil, nil
+	}
+	out := make([]FileTextEditOut, 0, 1+len(rt.RefRanges))
+	add := func(r gxcore.FileRange) {
+		if r.Start.URI == "" {
+			return
+		}
+		out = append(out, FileTextEditOut{URI: r.Start.URI, StartUtf16: uint32(r.Start.UTF16),
+			EndUtf16: uint32(r.End.UTF16), Replacement: newName})
+	}
+	add(rt.DeclRange)
+	for _, r := range rt.RefRanges {
+		add(r)
+	}
+	return out, nil
+}
