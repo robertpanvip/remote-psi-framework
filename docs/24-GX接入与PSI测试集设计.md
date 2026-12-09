@@ -335,3 +335,57 @@ P3 把两套 gox-lsp 的**本地定义/悬停语义**改调 gxcore 统一核心�
 ### 8.4 仍待办（P4）
 
 - **P4**：idea-plugin 依赖 framework，`.gx` 走 byId PSI + 语义 RPC；移除假 PSI 与按名扫描；落 §3 测试集。idea-plugin 工作副本已通过 codeload tarball 取得（`/workspace/idea-plugin`），无 `.git`（tarball），需 `git init` 后接 framework。
+
+---
+
+## 9. 实施记录：P4 framework 侧 GX 服务 + IDEA 接线（2026-12-09）
+
+### 9.1 framework Go 服务（`remote-psi/runtime-go`）
+
+GX 语言服务落地为 tsgoserver 的 GX 对应物，但**不拉外部 LSP**——语义全部来自
+gox-core 统一核心。新增/改动：
+
+| 文件 | 说明 |
+|---|---|
+| `gx/service.go` | `gx.Service`：每文档持 gxcore.Query + semantic.Table + Snapshot；`OpenDocument` 发布 Snapshot(languageId=6) 并建精确边；by-ID 主路径 `ResolveNodeID/FindUsagesNodeID/RenameNodeID/HoverNodeID` + 位置兜底 `Definition/Hover/References`；新增 `Meta/Source` |
+| `gx/service_test.go` | 8 项：Open/解析/引用/重命名/hover/位置查询/语义 token/**遮蔽回归**（局部 x 胜包级 x） |
+| `semantic/symbol.go` | `Table.SymbolByID(nodeID)`：by-ID 架构下取符号 UTF-16 区间 |
+| `cmd/gxserver/main.go` | JSON-line over TCP（首行 PORT），**对齐 TcpSemanticRpcClient 的 wire 契约** |
+| `cmd/gxserver/main_test.go` | 固化 ABI：`targetNodeId`/`documentId`-only FIND_USAGES/`hover.contents` |
+| `cmd/gxserver/wire_e2e_test.go` | 起真实子进程走完整 wire（OPEN→FIND_USAGES→RESOLVE→HOVER→RENAME→SHUTDOWN） |
+
+**关键 ABI 发现（实测）**：FNV nodeId 常 > 2^53，wire 上必须当**无符号十进制字符串**
+传输（客户端本就如此）；Go 侧 `flexUint64` 解析、typed response 读出，避免 float64 丢精度。
+gxserver 的 `DIAGNOSE/COMPLETE` 返回 ok+空数组以保住 prefetch 链路。
+
+提交：`6e32cc3`（服务落地）、`334c69f`（wire 契约对齐 + E2E），均已推 origin。
+
+### 9.2 IDEA 插件接线（`idea-plugin`）
+
+可行性 spike 先行：把 framework 编译产物打 `lib/remote-psi-runtime.jar`，idea-plugin
+`compileKotlin` 成功解析 `NativeAstBuilder/ByidTreeService/RemotePsiContext/TcpSemanticRpcClient`。
+
+| 文件 | 说明 |
+|---|---|
+| `framework/GxDocumentIdentity.kt` | uri → 稳定 FNV-1a documentId/snapshotId + snapshot 路径（纯逻辑，可单测） |
+| `framework/GxSemanticService.kt` | gxserver 子进程装配（对齐 TsgoSemanticService）：每文档一个 `TcpSemanticRpcClient` + 后台预取；`-Dgx.semantic.server/-Dgx.semantic.out` 配置，未配置 disabled 零副作用 |
+| `framework/GxFileViewProviderFactory.kt` | `.gx` 打开时同步 open gxserver 发布 Snapshot → 读 Snapshot → `NativeAstBuilder.buildFromSnapshot` 建真实 PSI → byId 绑定 + RemotePsiContext 注入 → `NativeFileViewProvider` |
+| `framework/GxFrameworkBridge.kt` | framework API 接入门面 |
+| `framework/GxDocumentIdentityTest.kt` | 4 项纯逻辑测试（id 稳定/非零/区分、路径约定） |
+| `build.gradle.kts` | `implementation(files("lib/remote-psi-runtime.jar"))`；实测 `buildPlugin` 会把该 jar 打进 `lib/` |
+| `plugin.xml` | 注册 `GxFileViewProviderFactory`(GoX)、`GxSemanticService`(APP)、`RemotePsiBridge`(PROJECT) + framework 的 RemotePSI 语义 provider（goto/hover/usages/rename/semantic highlight/结构/折叠/括号/补全）；**移除按名扫描的 referenceContributor/symbolReferenceProvider**（源码与单测保留但不再注册） |
+
+**设计要点**：原生树元素统一携带 `RemotePSI` 语言，故 framework 11 个 provider 自动生效；
+Kotlin 侧零语言语义，只经 `RemotePsiContext` 读 gxserver RPC。未配置 gxserver 时工厂返回
+null → 回退 lexer-only 树 + 词法高亮（可降级，不破坏无后端行为）。
+
+**验证边界（诚实）**：`compileKotlin/compileTestKotlin/processResources/buildPlugin` 全绿；
+`GxDocumentIdentityTest` 4/4；插件 zip 含 framework jar。**IDEA 平台测试无法在沙箱运行**
+（test runtime `bundledModule:intellij-platform-test-runtime` 解析失败 + 无 X11），故 §3 的
+ParsingTestCase/resolve/usages/rename/doc 平台测试需在有完整 IDEA 测试框架的环境执行。
+
+### 9.3 仍待办（P4 收尾）
+
+- idea-plugin 无 `.git`（tarball），需 `git init` + 接远端后提交本批接线。
+- §3 PSI 测试集（ParsingTestCase / resolve / usages / rename / doc）落地为平台测试，需完整测试框架环境跑。
+- 真实 IDE 冒烟：配 `-Dgx.semantic.server=<gxserver> -Dgx.semantic.out=<dir>` 打开 .gx 验证 hover/跳转/引用。
