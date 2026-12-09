@@ -9,13 +9,17 @@
 >
 > （补充）gox-lsp 实现不标准，我想找参照物。
 
-经三轮澄清，拍板的方向：
+经澄清，拍板的方向：
 
 1. **仓库**：确认是组织仓库 `gox-projects/idea-plugin`（`robertpanvip/idea-plugin` 是 404）。
    GX 语言本体在 `robertpanvip/gox-core`（`.gx` 后缀，编译到 Go 的薄语法层，273 个 `_test.go`）。
-2. **接入方式**：gox-core（Go）写核心，idea-plugin 中接入我们这个 framework（跨进程 byId + 真实 PSI）。
-3. **测试集**：以 **JetBrains 官方 Go 插件的 PSI 集成测试集**为范本，落在 **IDEA 平台测试层**，给 idea-plugin 补真 PSI 树测试。
-4. **gox-lsp**：不标准，找参照物（标准 LSP 实现 + 标准库），一并整改。
+2. **核心归属（最终决策）**：**核心语言实现全部写在 gox-core**——一份统一 AST + 语义分析，
+   **既服务 LSP 也服务 PSI**，导出稳定 API。用户原话："核心写在 gox-core 那边，既服务于 lsp 也服务于 psi，然后导出方法给 idea-plugin 用，idea-plugin 又依赖于我们这个项目"。
+3. **framework 是桥梁**：idea-plugin 是 JVM，不直接调 Go；它依赖本 framework，framework 内部的
+   Go 进程 import gox-core 核心，生成 Snapshot + 语义，经共享内存 / byId / RPC 喂给 idea-plugin。
+   不需要额外 RPC server 或静态链接方案——framework 本身就是跨语言桥梁。
+4. **测试集**：以 **JetBrains 官方 Go 插件的 PSI 集成测试集**为范本，落在 **IDEA 平台测试层**，给 idea-plugin 补真 PSI 树测试。
+5. **gox-lsp**：不标准，找参照物（标准 LSP 实现 + 标准库），一并整改；整改后 LSP 也改为消费 gox-core 统一核心。
 
 本文是**设计文档**，先对齐方案再实现。事实均可复核（GitHub API / 本仓库 docs/17-23）。
 
@@ -51,37 +55,85 @@
 - **轨 B（原生 AST）**：`NativeAstBuilder` 用协议驱动的 `ParserDefinition` + `EventDrivenPsiParser`，经 `PsiFileFactory.createFileFromText` 建**真正的原生 PSI 树**，再由 `RealPsiByIdExecutor` 前序绑定稳定 id，`ByidTreeService.bind(documentId, psiFile)` 接入 byId 服务。
 - **轨 B 是接入 GX 的关键**：它有真实 `ASTNode` / `ParserDefinition`，能支撑 `ParsingTestCase`。
 
-### 1.4 三仓关系图
+### 1.4 三仓关系图（最终架构：gox-core 单一核心 + framework 桥梁）
 
 ```
-gox-core(Go)  ──编译/LSP/语义──▶  gox-lsp 进程
-     │ Go 侧语言服务(Snapshot 产出)                │ stdio LSP
-     ▼                                              ▼
-remote-psi-framework ──byId/Snapshot/真实PSI──▶ idea-plugin(Kotlin)
-   (Go runtime + Kotlin 适配)                       (.gx 文件类型/高亮/PSI)
+              ┌─────────────────────────────────────────┐
+              │  gox-core (Go) —— 唯一语言核心           │
+              │  · compiler: Token/Analysis/Bindings    │  ← 已有
+              │  · typecheck: Definition/TypeInfo        │  ← 已有
+              │  · 新增统一 AST(带稳定 nodeId) + API     │  ← 本方案要建
+              └───────┬─────────────────────┬───────────┘
+                      │ 导出 API            │ 导出 API
+          ┌───────────┘                     └────────────┐
+          ▼                                              ▼
+   ┌─────────────┐                          ┌──────────────────────────┐
+   │ gox-lsp     │                          │ remote-psi-framework     │
+   │ (Go 进程)   │                          │ (桥梁: Go runtime +       │
+   │ stdio LSP   │                          │  Kotlin PSI 适配)         │
+   │ 调统一核心  │                          │ import gox-core →        │
+   └─────────────┘                          │  结构→Snapshot/byId      │
+                                            │  语义→RPC 预取缓存        │
+                                            └────────────┬─────────────┘
+                                                         │ 依赖 framework
+                                                         ▼
+                                            ┌──────────────────────────┐
+                                            │ idea-plugin (Kotlin/JVM)  │
+                                            │ .gx 文件类型/高亮/PSI/IDE │
+                                            └──────────────────────────┘
 ```
+
+**为什么 framework 是桥梁、不需要额外跨语言方案**：idea-plugin 是 JVM，不能直接调 Go；
+但它**不需要**直接调——只依赖 framework。framework 内的 Go 进程 import gox-core，
+把统一核心结果编码成 Snapshot + 语义响应，经共享内存 / byId / RPC 喂给 Kotlin 侧。
+gox-lsp 与 framework 是 gox-core 的两个**平等消费者**，共用同一份 AST + 语义——根治
+当前"两套 LSP 实现 + 符号表近似"的漂移。
 
 ---
 
-## 2. 接入方案：idea-plugin 接 framework
+## 2. 接入方案：gox-core 核心 → framework 桥梁 → idea-plugin
 
-### 2.1 目标形态
+### 2.1 gox-core 要导出的"统一核心 API"
 
-- **gox-core** 负责：GX 词法 + 语法结构解析 + 语义（跳转/引用/高亮），产出 framework 的 Snapshot（结构层，仿 simplelang/toml/json 范式），`languageId=6`。
-- **idea-plugin** 负责：`.gx` 文件类型、语法高亮、PSI 树承载、IDE 集成；用 framework 的 `RemotePsiBridge.bind(file, reader, rpc)` 替换现在的假 PSI + 独立 LSP 直连。
-- **framework** 负责：跨进程 byId 通道、Snapshot 换代、真实 PSI 树（轨 B）、语义 RPC 预取缓存（已接 hover）。
+现状盘点（已核实）：gox-core **有语义、无层级 AST**——
+`pkg/compiler` 导出扁平 `Token{Kind,Text,Pos}` + `Analysis.Symbols()/TypeAt()/Bindings`；
+`pkg/goxlsp.Session` 导出 `DefinitionAt/HoverAt/CompleteAt/ReferencesAt/DocumentSymbols`；
+`internal/typecheck` 有 `Definition/TypeInfo`。缺的是**带 parent/child/稳定 id 的层级 AST**。
 
-### 2.2 落地步骤（每步可独立验证/回滚）
+设计：在 gox-core 新增一个公共包（如 `pkg/gxcore`），导出统一 API：
+
+| API | 职责 | 复用的现有底座 |
+|---|---|---|
+| `Parse(src) *AST` | Token 流 → 层级 AST（FUNCTION_DECL/TYPE_DECL/ENUM/BLOCK/EXPR…），前序分配稳定 nodeId | `compiler.Token` + 新写的结构 parser |
+| `(*AST) NodeByID(id)` / `Parent(id)` / `Children(id)` | 结构导航 | 新 AST |
+| `Analyze(ast) *Semantics` | 物化精确引用边（refToDef/defToRefs）+ 符号表 + 类型 | `compiler.Analysis`/`Bindings`/`typecheck` |
+| `Semantics.Resolve(id)` / `References(id)` / `Hover(id)` | 语义查询（by nodeId，非按名） | `goxlsp.Session` 语义方法改造为 by id |
+| `BuildSnapshot(ast, sema, ids...) []byte` | 输出 framework Snapshot（结构层），languageId=6 | 仿 simplelang `snapshot.go` |
+
+- **gox-lsp 改造**：`internal/lsp` 与 `pkg/goxlsp` 的语义处理改调 `gxcore.Analyze` + `Semantics.*`，
+  不再各维护符号表——统一核心，消除漂移（详见 §4）。
+- **framework 改造**：`runtime-go` 新增 `gx` adapter，import `github.com/robertpanvip/gox-core/pkg/gxcore`，
+  调 `Parse`+`Analyze`+`BuildSnapshot`，产出 Snapshot 与语义响应；通过现有 byId/IPC 通道给 idea-plugin。
+
+### 2.2 idea-plugin 依赖 framework
+
+- idea-plugin 负责：`.gx` 文件类型、语法高亮、IDE 集成；`build.gradle.kts` 增加对 framework 产物的依赖。
+- `.gx` 文件走 framework 的 `RemoteFileViewProviderFactory` + `autoBind` 注入真实 rpc；
+  移除 `GoxParserDefinition` 的假 PSI 与两套按名扫描；PSI 树由 framework 轨 B（`NativeAstBuilder`）承载。
+- 这是重写级改动，节奏见 §2.3。
+
+### 2.3 落地批次（每批可独立验证/回滚）
 
 | 批次 | 内容 | 验证 |
 |---|---|---|
-| P0 | gox-core 增 `runtime-go/gx`（词法/结构解析）+ `gx/snapshot.go`，产出稳定 nodeId（FNV-1a 结构路径）+ UTF-16 区间 + typeId 映射，languageId=6 | Go 单测 + Snapshot SHA256 字节守卫 + 本地对象树零 IPC |
-| P1 | gox-core 语义层 `BuildSymbols()` 物化精确边（resolve/refs），仿 simplelang | 对拍 gox-lsp 的 definition/references 输出 |
-| P2 | idea-plugin 依赖 framework，`.gx` 走 `RemoteFileViewProviderFactory` + `autoBind` 注入真实 rpc | 平台测试：`.gx` 文件能建树、结构 op 本地短路 |
-| P3 | idea-plugin 移除 `GoxParserDefinition` 的假 PSI 与两套按名扫描，改由 framework 轨 B 建真树 | ParsingTestCase（见 §3）全绿 |
-| P4 | gox-lsp 标准化（见 §4），idea-plugin 的语义数据源从"直连 LSP"切到 framework 语义 RPC | 端到端 hover/跳转/引用 against gox-lsp |
+| P0 | gox-core 新增 `pkg/gxcore`：统一 AST parser（Token→层级树，稳定 nodeId）+ `Parse/NodeByID/Parent/Children` | Go 单测：AST 结构逐节点断言 + nodeId 稳定性（FNV 结构路径） |
+| P1 | gox-core `gxcore.Analyze` + `Semantics.*`：复用 Analysis/Bindings/typecheck 物化精确边 | 对拍 `goxlsp.Session` 的 definition/references/hover 输出一致 |
+| P2 | framework/runtime-go 新增 `gx` adapter：import gxcore，产出 Snapshot（languageId=6）+ 语义响应 | Go 单测 + Snapshot SHA256 字节守卫 + 本地对象树零 IPC |
+| P3 | gox-lsp 改调 gxcore 统一核心（§4），删除两套符号表近似 | 现有 spec_capabilities/e2e 测试全绿，行为不变 |
+| P4 | idea-plugin 依赖 framework，`.gx` 走 byId PSI + 语义 RPC；移除假 PSI 与按名扫描 | ParsingTestCase（§3）全绿 + 平台测试 hover/跳转/引用 |
 
-> **关键取舍**：P2–P3 会动 idea-plugin 的核心 PSI 层，属于重写级改动。建议先在 framework 里把 P0/P1 做扎实（独立、可验证），再决定 idea-plugin 侧的切换节奏。本文先完成设计，实现另行分批。
+> **关键取舍**：核心（P0/P1）在 gox-core、桥梁（P2）在 framework，均独立可验证、不碰 idea-plugin；
+> 建议先做 P0–P2 把统一核心与桥梁打通，再动 idea-plugin（P3/P4）。本文先完成设计，实现另行分批。
 
 ---
 
@@ -154,12 +206,17 @@ GX 语法来自 `gox-core/docs/language-spec.md` 与 README，用例逐条对标
 
 **查引用 / 重命名 / 文档**：以 `pub func Greet`、enum 成员、struct 字段为对象，各 3–5 例；文档测试打 `gox-lsp` 真实签名（如 `func(a ...any)(n int, err error)`）与本地声明两类。
 
-### 3.4 ground truth（关键——不能用不标准的 gox-lsp 当唯一基准）
+### 3.4 ground truth（关键——统一到 gox-core 单一核心）
 
-分两层，避免"错题集"：
+两层 ground truth 都锚定 **gox-core 统一核心**，LSP 与 PSI 测试共享它，避免"两套基准/错题集"：
 
-1. **结构层（解析树）**：ground truth = **我们 framework 轨 B 产出的原生 PSI 树**（`gox-core` 结构解析 → Snapshot → `NativeAstBuilder`），这是可复现的自洽基准；用 `.txt` 固化，任何 parser 改动都要更新 `.txt`（与 Go 插件同款）。
-2. **语义层（resolve/refs/hover）**：ground truth = **gox-core 编译期符号/类型信息**（`gxcomplete`/`internal/typecheck`），而非 gox-lsp 的符号表近似；gox-lsp 的输出作为**对照项**（§4 整改后逐步对齐）。这样即使 gox-lsp 不标准，测试集仍有可信基准。
+1. **结构层（解析树）**：ground truth = **gox-core `gxcore.Parse` 的统一 AST**（经 framework 桥接 →
+   Snapshot → `NativeAstBuilder` → 原生 PSI）。`.txt` 期望树由这棵树导出，任何 parser 改动都要更新
+   `.txt`（与 Go 插件同款）。因为 AST 只有一份，LSP 的语法树与 PSI 的测试树天然一致。
+2. **语义层（resolve/refs/hover）**：ground truth = **gox-core `gxcore.Analyze/Semantics.*`**（底层复用
+   `compiler.Analysis`/`Bindings`/`internal/typecheck` 的真实类型图），而非 gox-lsp 手写的符号表近似。
+   PSI 测试通过 framework 语义 RPC 消费它；gox-lsp 整改后（§4）也消费同一个核心——两侧语义同源，
+   可直接对拍。这样即使 gox-lsp 当前不标准，测试集仍有可信基准，且整改后自动收敛。
 
 ---
 
@@ -172,7 +229,7 @@ GX 语法来自 `gox-core/docs/language-spec.md` 与 README，用例逐条对标
 | 1 | 手写 JSON-RPC 类型 + 手写 `switch req.Method` 分发 | `internal/lsp/protocol.go`、`server.go:227-262` | 类型定义是"够用子集"（`InitializeParams.Capabilities struct{}` 空结构，忽略客户端能力）；新 method 要手写 |
 | 2 | didChange 只取最后一个 `ContentChange.text` | `server.go:283-291`，声明 `textDocumentSync:1`(full) | full 同步下勉强合法，但 range 增量场景丢更新；不读 `rangeLength`/多 change |
 | 3 | 位置编码靠 JSON round-trip 递归改写 | `position_encoding.go` `convertValueCharsToUtf16` marshal→unmarshal→walk | 每个响应两轮 JSON + 全树遍历，脆弱且慢；UTF-16↔字节列转换函数自研 |
-| 4 | 语义基于符号表而非类型图 | `pkg/goxlsp/symbolmap.go`、`session.go` 注释"基于源码符号表" | 跨文件/类型推断能力弱；与 `gxcomplete` 的真实类型图两套实现 |
+| 4 | 语义基于符号表而非类型图 | `pkg/goxlsp/symbolmap.go`、`session.go` 注释"基于源码符号表" | 跨文件/类型推断能力弱；与 `gxcomplete` 的真实类型图两套实现。**整改方向：gox-lsp 改调 `gxcore.Semantics.*`（§2.1），与 PSI 同源** |
 | 5 | 诊断 fast/deep 双轨 + 手写并发 writer | `server.go` `publishFastDiagnostics`/`scheduleDeepDiagnostics`/`writeMessage` | 非标准 pull diagnostics (`textDocument/diagnostic` 声明了却仍 push)；并发模型自研 |
 | 6 | 两套 LSP 实现并存 | `pkg/goxlsp`（WASM/浏览器）+ `internal/lsp`（桌面） | 语义规则易漂移，同一语言两套行为 |
 
@@ -188,24 +245,28 @@ GX 语法来自 `gox-core/docs/language-spec.md` 与 README，用例逐条对标
 
 ### 4.3 整改优先级（建议，非本轮实现）
 
-1. **先统一语义源**：`pkg/goxlsp` 与 `internal/lsp` 都走 `internal/typecheck`，消除符号表近似——收益最大（测试集 ground truth 也随之稳固）。
-2. **换标准协议库**：用 `x/tools/internal/lsp/protocol` 或 `sourcegraph/go-lsp` 替换手写类型，`InitializeParams` 支持客户端能力。
-3. **位置编码协商**：initialize 定 `positionEncoding`，去掉响应侧 JSON round-trip。
-4. **增量同步**：didChange 应用 range 增量。
-5. **诊断收敛**：pull/push 二选一，去掉双轨。
+0. **（最高）接入 gox-core 统一核心**：`pkg/goxlsp` 与 `internal/lsp` 的语义处理都改调
+   `gxcore.Parse`+`gxcore.Analyze`+`Semantics.*`（§2.1），删除各自符号表——这一步同时消除
+   "两套 LSP 漂移"和"符号表近似"，且与 PSI 测试集 ground truth 统一。是 §2 的 P3 批次。
+1. **换标准协议库**：用 `x/tools/internal/lsp/protocol` 或 `sourcegraph/go-lsp` 替换手写类型，`InitializeParams` 支持客户端能力。
+2. **位置编码协商**：initialize 定 `positionEncoding`，去掉响应侧 JSON round-trip。
+3. **增量同步**：didChange 应用 range 增量。
+4. **诊断收敛**：pull/push 二选一，去掉双轨。
 
 ---
 
 ## 5. 范围与边界（诚实）
 
-- 本文是**设计**，本轮**不改任何仓库代码**。实现按 §2.2 批次推进，每批独立验证。
-- idea-plugin 仓库不在本地工作区（GitHub 组织仓，且当前环境 clone/tarball 被 502 挡住，靠 GitHub API 逐文件读取源码）——P2 起需要先把 idea-plugin 拉到可写工作副本。
+- 本文是**设计**，本轮**不改任何仓库代码**。实现按 §2.3 批次推进，每批独立验证。
+- idea-plugin 仓库不在本地工作区（GitHub 组织仓，且当前环境 clone/tarball 被 502 挡住，靠 GitHub API 逐文件读取源码）——P4 起需要先把 idea-plugin 拉到可写工作副本。
+- gox-core 也不在本地工作区（当前读的是临时 clone）——P0 起需要把 gox-core 拉到可写副本，并在其 `go.mod` 暴露 `pkg/gxcore`。
 - GX 语言规范仍 v0、语法可能调整，`.txt` 期望树需随规范版本同步维护（与 Go 插件同款成本）。
-- 测试集 ground truth 采用"结构层自洽 + 语义层类型图"双层，不依赖不标准的 gox-lsp；gox-lsp 整改是并行路线，不阻塞测试集设计。
+- 测试集 ground truth 统一锚定 gox-core 单一核心（结构层 AST + 语义层类型图）；gox-lsp 当前不标准，其整改（P3）与 PSI 测试同源收敛，不阻塞前期设计。
 - 三个仓库（gox-core / remote-psi-framework / idea-plugin）需相邻放置、跨仓引用，工程协调成本较高。
+- **统一 AST 是新增工作量**：gox-core 现只有扁平 Token 流、无层级 AST；`pkg/gxcore.Parse` 需要新写结构 parser，这是 P0 的主要内容，也是"一份核心服务 LSP+PSI"的前提。
 
 ## 6. 待用户确认的开放项
 
-1. 实现顺序：先 P0/P1（framework 侧 Go 核心，独立可验证）还是先搭 idea-plugin 测试骨架？
-2. idea-plugin 的工作副本放哪（新 clone 到 `/workspace` 还是指定路径）？
-3. gox-lsp 整改是否纳入本轮，还是测试集设计定稿后单独立项？
+1. 实现顺序：建议先 P0/P1/P2（gox-core 统一核心 + framework 桥梁，独立可验证、不碰 idea-plugin）；确认后我按顺序推进。
+2. 工作副本：gox-core / idea-plugin 都需拉到可写副本（放 `/workspace` 还是你指定路径）？
+3. gox-lsp 整改（P3）纳入本轮还是单独立项？
