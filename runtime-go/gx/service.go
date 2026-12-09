@@ -362,6 +362,36 @@ func (s *Service) DefinitionCrossFile(uri string, line, byteCol int) (*FileDefOu
 		EndUtf16: uint32(def.End.UTF16), Name: def.Name, Role: int(def.Role)}, nil
 }
 
+// TypeDefinitionCrossFile 按 (uri, line, byteCol) 查符号的「类型」声明（§10.15）。
+// 用户包内类型（本地/跨包/点导入/函数返回值推断）走 gxcore；std/universe 无本地
+// 声明时返回 nil。与 LSP textDocument/typeDefinition 同源。
+func (s *Service) TypeDefinitionCrossFile(uri string, line, byteCol int) (*FileDefOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	def := s.workspace().TypeDefinition(uri, line, byteCol)
+	if def == nil {
+		return nil, nil
+	}
+	return &FileDefOut{URI: def.Loc.URI, StartUtf16: uint32(def.Loc.UTF16),
+		EndUtf16: uint32(def.End.UTF16), Name: def.Name, Role: int(def.Role)}, nil
+}
+
+// ImplementationsCrossFile 按 (uri, line, byteCol) 查接口的全部实现类型（§10.15）。
+// 与 LSP textDocument/implementation 同源；非接口返回空切片。
+func (s *Service) ImplementationsCrossFile(uri string, line, byteCol int) ([]FileDefOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	defs := s.workspace().Implementations(uri, line, byteCol)
+	out := make([]FileDefOut, 0, len(defs))
+	for _, d := range defs {
+		out = append(out, FileDefOut{URI: d.Loc.URI, StartUtf16: uint32(d.Loc.UTF16),
+			EndUtf16: uint32(d.End.UTF16), Name: d.Name, Role: int(d.Role)})
+	}
+	return out, nil
+}
+
 // ReferencesCrossFile 按 (uri, line, byteCol) 跨文件查全部引用（含同包别的文件）。
 func (s *Service) ReferencesCrossFile(uri string, line, byteCol int) ([]FileRefOut, error) {
 	if _, err := s.getDoc(uri); err != nil {

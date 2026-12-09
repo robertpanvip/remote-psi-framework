@@ -380,3 +380,34 @@ func TestServiceCrossPackageMethodRename(t *testing.T) {
 		t.Fatalf("跨包方法 rename 应含声明与调用点，得到 %+v", edits)
 	}
 }
+
+// §10.15：TypeDefinition / Implementation PSI 守门（与 LSP 同源 gxcore）。
+func TestServiceTypeDefinitionCrossPackage(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///td_foo.gx", "file:///td_app.gx"
+	srcPkg := "package foo\n\npub type Thing int\n"
+	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\nfunc run() {\n    var t f.Thing\n    t.DoWork()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9261, 9361); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9262, 9362); err != nil { t.Fatal(err) }
+	line := strings.Split(srcApp, "\n")[5]
+	def, err := svc.TypeDefinitionCrossFile(uriApp, 5, strings.Index(line, "t f.Thing"))
+	if err != nil { t.Fatal(err) }
+	if def == nil || def.URI != uriPkg || def.Name != "Thing" {
+		t.Fatalf("PSI typeDefinition 应跳 foo.gx Thing，得到 %+v", def)
+	}
+}
+
+func TestServiceImplementations(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uri = "file:///impl_svc.gx"
+	src := "package foo\n\npub type Worker interface {\n    pub work()\n}\n\npub type A int\npub func (a A) work() {}\n\npub type B int\npub func (b B) work() {}\n"
+	if _, err := svc.OpenDocument(uri, src, 1, 9271, 9371); err != nil { t.Fatal(err) }
+	line := strings.Split(src, "\n")[2]
+	impls, err := svc.ImplementationsCrossFile(uri, 2, strings.Index(line, "Worker"))
+	if err != nil { t.Fatal(err) }
+	names := map[string]bool{}
+	for _, d := range impls { names[d.Name] = true }
+	if !names["A"] || !names["B"] {
+		t.Fatalf("PSI implementation 应含 A、B，得到 %+v", impls)
+	}
+}

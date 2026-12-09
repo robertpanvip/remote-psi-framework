@@ -101,9 +101,12 @@ type response struct {
 	Usages         []uint64                 `json:"usages,omitempty"`
 	Edits          []gx.TextEditOut         `json:"edits,omitempty"`
 	// 跨文件扩展（P5）：结果带文件 URI，供 IDE 生成多文件 WorkspaceEdit。
-	FileDefinition *gx.FileDefOut       `json:"fileDefinition,omitempty"`
-	FileReferences []gx.FileRefOut      `json:"fileReferences,omitempty"`
-	FileEdits      []gx.FileTextEditOut `json:"fileEdits,omitempty"`
+	FileDefinition    *gx.FileDefOut       `json:"fileDefinition,omitempty"`
+	FileReferences    []gx.FileRefOut      `json:"fileReferences,omitempty"`
+	FileEdits         []gx.FileTextEditOut `json:"fileEdits,omitempty"`
+	// §10.15：typeDefinition / implementation（跨文件，与 LSP 同源 gxcore）。
+	TypeDefinition    *gx.FileDefOut  `json:"typeDefinition,omitempty"`
+	Implementations   []gx.FileDefOut `json:"implementations,omitempty"`
 	SemanticTokens []semantic.SemanticToken `json:"semanticTokens,omitempty"`
 	Symbols        []symbolOut              `json:"symbols,omitempty"`
 	Diagnostics    []struct{}               `json:"diagnostics,omitempty"`
@@ -292,6 +295,20 @@ func (s *server) dispatch(c *command) response {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
 		return withMeta(response{OK: true, FileEdits: edits, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "TYPE_DEFINITION_XFILE": // §10.15：符号的类型声明（gxcore 统一核心）
+		def, err := s.svc.TypeDefinitionCrossFile(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, TypeDefinition: def, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "IMPLEMENTATIONS_XFILE": // §10.15：接口的全部实现类型（gxcore 轻量类型图）
+		defs, err := s.svc.ImplementationsCrossFile(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, Implementations: defs, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
 
 	case "SNAPSHOT_PATH":
 		m, err := s.svc.Meta(c.URI)

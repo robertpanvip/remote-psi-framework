@@ -770,3 +770,46 @@ PSI 2 个。全量 gox-core 37 包、framework 26 包绿。
 **依赖升级**：framework pseudo-version `43bd776b38a3` → `2e2b0f1dcee6`。
 
 **提交**：gox-core `2e2b0f1`；framework 本提交（依赖升级 + PSI 守门 + 本节文档）。
+
+---
+
+### §10.15 P9：typeDefinition / implementation 收敛到 gxcore
+
+**背景**：盘点剩余缺口时发现，尽管 definition/references/rename/hover 已收敛到
+gxcore 统一核心，LSP 的 `typeDefinition` / `implementation` / `completion` /
+`signatureHelp` 仍走旧 `internal/typecheck` + GOROOT 双引擎——与"核心写 gox-core、
+LSP 与 PSI 共用"的架构纪律不符，且 PSI 侧完全没有对应接口。本轮先把最直接服务
+跳转体验的前两项收敛到 gxcore。
+
+**实现（`gxcore.Workspace`，`typednav.go`）**：
+- `TypeDefinition(uri, line, col)`：光标在类型引用（`Thing` / `f.Thing`）直接返回类型
+  声明；光标在变量/参数/返回值上取 `compiler.Bindings.Type`（已覆盖 var 标注、
+  `t := makeThing()` 的函数返回推断）→ `resolveTypeRef` → 类型声明锚点。std/universe
+  无本地声明返回 nil，LSP 回退 GOROOT 路径，零回归。
+- `Implementations(uri, line, col)`：光标在接口类型名或接口方法名上定位 `typeDeclInfo`
+  （kind=interface），轻量判定"接口方法名集合 ⊆ 候选类型方法名集合"，返回所有实现
+  类型；签名级匹配留待完整类型图。非接口返回空。
+- **顺带修一个真实隐藏 bug**：`buildTypeIndex` 判类型类别时只看 `NTypeDecl` 直接子节点，
+  但 AST 层级是 `NTypeDecl → NTypeSpec → (NInterfaceType|NStructType)`，导致所有
+  interface/struct 都被误判为 alias（§10.14 的 interface 场景因走 `enclosingInterface`
+  沿父链查找而侥幸未受影响）。新增 `typeKindAt` 下探一层修正。
+
+**LSP 接线**：`actions3.go` 的 `typeDefinition` / `implementation` 改为 gxcore 优先，
+gxcore 命中即返回 Location/[]Location；未命中（std 接口如 io.Reader、GOROOT 真实路径）
+回退原 typecheck 路径。
+
+**PSI 接线**：`gx.Service` 新增 `TypeDefinitionCrossFile` / `ImplementationsCrossFile`，
+`gxserver` 新增 `TYPE_DEFINITION_XFILE` / `IMPLEMENTATIONS_XFILE` 两个 op 与 response
+字段；结果与 LSP 同源（gxcore.FileDef → UTF-16 Snapshot 区间）。
+
+**验证**：gxcore 8 个（变量标注/类型引用/函数返回值 typeDefinition、std 回退 nil、
+接口名/接口方法 implementation、非接口空）；桌面 LSP 2 个；PSI 2 个。全量 gox-core
+37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `2e2b0f1dcee6` → `f7193426f588`。
+
+**提交**：gox-core `f719342`；framework 本提交。
+
+**剩余缺口**（更新盘点）：completion / signatureHelp 仍走 typecheck + GOROOT（未收敛，
+且 PSI 无接口）；轻量类型图的别名展开、链式/字段 receiver、结构化 implements（按签名）、
+`map[K]V`/`chan T`/泛型类型文本；同名包路径末段冲突（`a/util` 与 `b/util`）。
