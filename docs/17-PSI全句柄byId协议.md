@@ -430,3 +430,21 @@ children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路
 
 **边界仍在**：玩具语言按作用域解析，与真实 IDEA `PsiReference.resolve` 的重载/泛型/闭包
 等精度仍有差距；接真实 PSI 时这 4 个 op 应改回 Kotlin 精确绑定（不绑定符号表即自动回退跨进程）。
+
+## 17. 跨文档投影索引：精确优先、按名兜底（2026-12-09）
+
+延续 §16——"不能按名字"同样适用于跨文档场景。`ProjectIndex.Resolve/FindUsages`
+初版仍是按 `name` 全局匹配：本文档已精确解析的引用（如 `return a` 绑到本函数参数）
+会被别文档同名定义覆盖；FindUsages 会串入已绑定到他处的同名引用。
+
+**改造**（`semantic/project.go`）：
+- `rebuild` 除 name 倒排 + (docId,nodeId) 身份表外，新增 `unresolvedByName`——
+  只收录本文档 Table 无精确边的引用（词法作用域无法解析、需跨文档兜底的，如 `return add`）。
+- `Resolve(doc,node)`：① 查该文档 Table 精确边 `refToDef`，命中即返回本文档定义，
+  绝不被跨文档同名定义覆盖；② 仅未解析时按名字跨文档找同名定义兜底。
+- `FindUsages(doc,node)`：只返回 `unresolvedByName[name]`——即名字匹配且未精确绑定到
+  他处的引用；已精确绑定的同名引用被排除。
+
+**测试**（`project_precise_test.go`，只增不改）：本地精确边优先于跨文档同名 /
+FindUsages 排除已绑定他处的同名引用 / 未解析引用仍按名兜底（保护原有跨文档能力）/
+parser parity 防线。全量 Go 测试 + vet 全绿。
