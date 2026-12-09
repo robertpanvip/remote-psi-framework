@@ -581,3 +581,38 @@ tag 隔离不受影响、全绿 + vet 干净。语义 nodeId 仍是 inproc 的 `
 （Definition/References、Diagnose/Rename/Tokens、Hover/Complete、签名/符号/折叠、
 TypeDefinition、版本拒绝、Implementation、Format、InlayHints），退出码 0。
 生产 `service.go` / `cmd/tsgoserver` 仍未改动。
+
+## 23. 优化：Kotlin getReferencesById 从 O(n) 全树扫描 → 懒建引用倒排索引（2026-12-09）
+
+用户："你选择优化吧"。盘点六个候选短板后，选**收益/风险最优**的一项：
+§20 点名 `getReferencesById` 是全树 O(n×refs) 扫描（对每个元素调 `ref.resolve()`），
+而 Go 侧 `Table.FindUsages` 早已是 `defToRefs` 倒排索引 O(命中)——两边不对称。
+
+**为何安全**（关键前提，来自 §18/§19 不可变绑定语义）：
+- `ByidTreeService.bind/rebind` 每次换代 `new RealPsiByIdExecutor(file, reader)`，
+  executor 与 `reg`/`svc` 是同一 Snapshot 世代的整体；换代时旧对象连同索引一起丢弃。
+- 因此索引是**世代内不可变**的：懒建一次后永不过期，无需显式失效，也不与写换代冲突。
+
+**实现**（`PsiByIdService.kt`）：
+- 新增 `RefIndex(defToRefIds: IdentityHashMap<PsiElement, LongArray>)`，
+  `@Volatile` + `synchronized` 双重检查懒建（IDEA 读锁允许多线程并发读）。
+- 构建逻辑与 `getReferencesByIdScan` 逐字对齐：遍历 allElements → `refsOf(e)` → `ref.resolve()`，
+  用 PsiElement **身份**分组；两处等价细节：① 每个元素对同一 target 只计一次
+  （scan 版命中即 `break`，用 per-e `IdentityHashMap` 集合去重）；② `target===e` 自引用跳过。
+- `getReferencesById(id)` 改为 O(命中) 读索引；保留 `getReferencesByIdScan(id)` 原实现
+  供对拍与基准，**生产 dispatch 仍走索引版**（op10 分派不变）。
+- `resolveById` / `isReferenceToById` 未动（本来 O(refs)，改它有语义/读锁风险，收益低）。
+
+**验证**（`run_refindex_verify.sh`，IDEA 2026.2 + JUnit，退出码即结果）：
+- `RefIndexEquivalenceTest` 4 个测试全过：对每个 id 对拍索引版 vs 扫描版（数量+顺序一致）、
+  NULL/越界 id 返回空、懒建幂等、**性能对照**。
+- 性能：20 节点 Simple 树、2000 轮，索引版 7,527µs vs 扫描版 216,056µs = **28.7×**
+  （节点越多收益越大，大文档接近 O(n)×倍数）。
+- 回归：`run_byid_verify.sh` 16 测试全过（含 references/resolve 走索引版）、
+  `run_psi_api_verify.sh` 对齐测试全过（唯一 FAILURES 是 `TestClassCodeOwnerResolverImpl`
+  缺 jar 的既有 IDEA 报告期噪声，脚本已正确忽略）。
+
+**未选的其他五项**（记录决策，避免重复评估）：① 消灭跨进程语义兜底——依赖给所有语言绑 Go
+符号表，属架构层、正确性风险高；② Java 单帧 executor 720ns——读锁是 IDEA 硬约束，空间小；
+③ 写 RPC + 换代——设计取舍，不动；④ Go 全量重解析——大工程，另立；⑤ tsgo LSP 调用
+几十 ms——引擎固有，与本协议无关。

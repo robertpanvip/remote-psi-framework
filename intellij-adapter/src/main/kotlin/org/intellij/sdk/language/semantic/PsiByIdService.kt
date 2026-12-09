@@ -22,6 +22,7 @@ import com.intellij.psi.PsiFile
 import com.intellij.psi.PsiNamedElement
 import com.intellij.psi.PsiReference
 import com.intellij.psi.util.PsiTreeUtil
+import java.util.IdentityHashMap
 
 class PsiByIdService @JvmOverloads constructor(
     private val reg: PsiHandleRegistry,
@@ -91,8 +92,63 @@ class PsiByIdService @JvmOverloads constructor(
         return PsiHandleRegistry.NULL_ID
     }
 
-    /** FindUsages / getReferences() -> getReferencesById(id)：声明 id → 引用元素 id[]。 */
+    /**
+     * 引用倒排索引（世代内不可变，懒建）：定义 PsiElement（身份） → 引用它的元素 id[]。
+     *
+     * 一个 RealPsiByIdExecutor / PsiByIdService 绑定一棵 PSI 树 = 一个 Snapshot 世代；
+     * 换代时 ByidTreeService 整体替换 executor，旧 service 连同本索引一起被丢弃，
+     * 因此索引一经构建在本世代内永不过期，无需显式失效（docs/19 不可变绑定语义）。
+     *
+     * 构建逻辑与 [getReferencesByIdScan] 逐字一致：对每个元素取 refsOf(e)，
+     * 调 ref.resolve()，用元素身份分组——只是从「每次查询重算」变成「首次查询算一次」。
+     */
+    private data class RefIndex(val defToRefIds: IdentityHashMap<PsiElement, LongArray>)
+
+    @Volatile
+    private var refIndex: RefIndex? = null
+
+    private fun refIndex(): RefIndex {
+        refIndex?.let { return it }
+        return synchronized(this) {
+            refIndex ?: buildRefIndex().also { refIndex = it }
+        }
+    }
+
+    private fun buildRefIndex(): RefIndex {
+        // 身份 key → 引用元素 id 列表。
+        // 与 scan 版等价的两个要点：
+        //  1) 每个元素 e 对同一 target 最多计一次（scan 版命中后 break）——用 per-e 身份集合去重；
+        //  2) e 的 ref resolve 到自身时跳过（对应 scan 版查询 target==e 时 `e === target` 跳过）。
+        val acc = IdentityHashMap<PsiElement, MutableList<Long>>()
+        for (e in allElements()) {
+            val eid = reg.idOf(e)
+            val seen = java.util.Collections.newSetFromMap(IdentityHashMap<PsiElement, Boolean>())
+            for (ref in refsOf(e)) {
+                val target = ref.resolve() ?: continue
+                if (target === e) continue
+                if (!seen.add(target)) continue
+                acc.getOrPut(target) { ArrayList() }.add(eid)
+            }
+        }
+        val frozen = IdentityHashMap<PsiElement, LongArray>()
+        for ((def, ids) in acc) frozen[def] = LongArray(ids.size) { ids[it] }
+        return RefIndex(frozen)
+    }
+
+    /**
+     * FindUsages / getReferences() -> getReferencesById(id)：声明 id → 引用元素 id[]。
+     * O(命中)：走懒建倒排索引（世代内不可变）；首次查询付一次 O(n×refs) 建索引。
+     */
     fun getReferencesById(id: Long): LongArray {
+        val target = reg[id] ?: return LongArray(0)
+        return refIndex().defToRefIds[target] ?: LongArray(0)
+    }
+
+    /**
+     * 原始 O(n×refs) 全树扫描实现，保留为对照基准：与 [getReferencesById] 结果必须一致。
+     * 供等价性测试与性能对比使用，生产 dispatch 不调用。
+     */
+    fun getReferencesByIdScan(id: Long): LongArray {
         val target = reg[id] ?: return LongArray(0)
         val out = ArrayList<Long>()
         for (e in allElements()) {
