@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # research/pk-builder-native-ast 语义生态端到端 PoC：
 #   Go 解析源码 -> 原生 AST -> 具体 PSI 类 -> Rename/Goto/Ref/Folding/Annotator/FindUsages
 # 用法: ./run_semantic_poc.sh ['foo=bar\nbar=foo\nbaz=qux']

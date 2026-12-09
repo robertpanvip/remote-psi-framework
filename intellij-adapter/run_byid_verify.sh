@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # byId 链回归验证（2026.2 SDK）：复用 build_main_kotlin.sh 输出的 probe-262/main，
 # 编译并运行 byId 相关平台测试。覆盖 id 统一(Snapshot nodeId)/op8/批量/完整方法集。
 # 用法: ./run_byid_verify.sh   [BYID_TESTS="类1 类2"]

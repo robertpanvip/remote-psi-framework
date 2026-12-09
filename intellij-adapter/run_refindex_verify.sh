@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 引用倒排索引优化验收（docs/17 §22）：
 #   - 编译 Kotlin 主代码（PsiByIdService 懒建倒排索引）
 #   - Go emit 多引用 Simple 源码 protocol（bar 被多处引用、foo 被引用、qux 无引用）

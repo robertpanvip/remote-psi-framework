@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # research/pk-builder-native-ast TOML 语义生态端到端 PoC：
 #   Go 解析 TOML -> 原生 AST（官方 elementType/PSI 类）-> 结构/折叠/括号/Annotator
 # 用法: ./run_toml_semantic_poc.sh ['foo = "bar"\n[section]\nkey = 42']

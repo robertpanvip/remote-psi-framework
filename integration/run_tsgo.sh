@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Remote PSI Runtime - TypeScript 7 / tsgo 桥接端到端验证
 # 链路：Java 客户端 -> Go tsgoserver -> tsc --lsp --stdio
 # IDEA 侧仍然只消费 Snapshot + PSI + SemanticRpcClient，不直接接触 LSP。

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Phase 4 平台测试 runner — IntelliJ IDEA 2026.2 (build 262) + JDK 25。
 #
 # 与 2023.3 版 (run_platform_test.sh) 的差异（均为实测发现）：

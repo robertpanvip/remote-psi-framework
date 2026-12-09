@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Phase 5 跨进程生命周期集成测试：Go lifecycleserver（控制面权威）+ Java 客户端。
 # 关键点：Go 与 Java 是两个独立进程；控制消息经 line-JSON 通道，快照经只读 mmap。
 set -euo pipefail

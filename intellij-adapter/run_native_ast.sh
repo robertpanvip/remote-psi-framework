@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 阶段 1 验收（docs/18）：Go emitbuild 协议 → 生产版通用建树 → 原生 PSI → byId 可查。
 # 复用 run_semantic_poc.sh 的 IDEA 2026.2 测试环境，但只跑 NativeAstBuilderProbeTest。
 set -uo pipefail

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 跨进程 byId 真实树验收：IDEA 进程内启动 ByIdServerService（真实 PSI 树 executor），
 # Go byidrealprobe 从 Snapshot 读真实 nodeId 发纯整数命令，验证返回结构与 Snapshot 一致。
 set -uo pipefail

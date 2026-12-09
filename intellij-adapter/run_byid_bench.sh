@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # byId 导航微基准（docs 定性结论量化）：真实 IDEA 2026.2 + JDK25 + 原生 PSI 树。
 # 对比 6 条「取父节点」路径的 ns/op。用法:
 #   ./run_byid_bench.sh [rounds]        # rounds 默认 20000（ops = rounds × 节点数）

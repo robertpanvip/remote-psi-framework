@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # PSI API 覆盖矩阵补齐验收（docs/20 §9 批次 1–5）：
 #   - PsiApiAlignmentTest：Simple 原生树，批次1-3 + 批次4-5 非 typeId 方法对拍
 #   - PsiApiTypeFilterTest：生产 Snapshot 树，按数字 typeId 的过滤/关系方法

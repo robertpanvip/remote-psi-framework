@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Remote PSI Runtime - 真实跨进程集成测试（Phase 1 + Phase 2）
 # 关键点：Go 与 Java 是两个独立进程，通过文件 Snapshot 交换数据，不共享地址空间。
 set -euo pipefail

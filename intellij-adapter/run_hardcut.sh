@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 硬切生产路径验收：真实 Snapshot → Factory → 原生 PSI 树 → 扩展点/byId。
 # gowriter 产带完整父子结构的 Snapshot，在 IDEA 2026.2 测试环境跑 HardcutProductionProbeTest。
 set -uo pipefail

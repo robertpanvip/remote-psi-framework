@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Phase 6 跨进程文档同步集成测试：Go documentserver（语言服务）+ Java 客户端。
 # 关键点：Go 与 Java 两个独立进程；TextEdit 偏移 UTF-16，双向逐字节比对。
 set -euo pipefail

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Phase 4 真实 IntelliJ Platform 集成测试 runner。
 #
 # 用真实 ideaIC 2023.3.8 启动 Application + Project + PsiManagerImpl，

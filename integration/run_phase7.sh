@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Phase 7 跨进程语义 RPC 集成测试：Go semanticserver(TCP) + Java client。
 # 关键点：真实本地 TCP 通道；异步非阻塞；过期结果丢弃；三组性能对照。
 set -euo pipefail

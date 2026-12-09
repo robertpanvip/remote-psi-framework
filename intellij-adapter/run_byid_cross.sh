@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 跨进程验证：Go 通过反向 SPSC 环调 Kotlin 的 getXxxById（纯 uint64 id）。
 #   Kotlin ByIdCommandServer 服务端 + Java ByIdServerProbe 探针打开 arena 并服务；
 #   Go byidprobe 创建 arena 并发命令。

@@ -270,3 +270,36 @@ GX 语法来自 `gox-core/docs/language-spec.md` 与 README，用例逐条对标
 1. 实现顺序：建议先 P0/P1/P2（gox-core 统一核心 + framework 桥梁，独立可验证、不碰 idea-plugin）；确认后我按顺序推进。
 2. 工作副本：gox-core / idea-plugin 都需拉到可写副本（放 `/workspace` 还是你指定路径）？
 3. gox-lsp 整改（P3）纳入本轮还是单独立项？
+
+---
+
+## 7. 实施记录：P0–P2 完成（2026-12-09）
+
+用户确认"按计划实施"后，完成 P0/P1/P2 三批，均独立验证、可回滚。**未碰 idea-plugin（P4）、未改 gox-lsp（P3）**。
+
+### 7.1 落地结果
+
+| 批次 | 仓库 | 产物 | 验证 |
+|---|---|---|---|
+| P0 | gox-core | `pkg/gxcore/{ast,nodeid,parse}.go`：Token 流→层级 AST，`NodeByID/Parent/Children` O(1)，FNV-1a 结构路径稳定 nodeId（与 framework `tree/nodeid.go` **同算法**，可跨 Snapshot 透传） | 结构 14 项 + 17 个真实 examples smoke；容错不崩（未闭合括号/JSX/模板串） |
+| P1 | gox-core | `pkg/gxcore/semantics.go`：`Analyze` 复用 `compiler.Bind` 词法作用域 + `compiler.Analysis` 类型，物化 `refToDef/defToRefs` 精确边（by NodeID，非按名），`Resolve/References/Hover/SymbolAt` | 语义 6 项 + **goxlsp.DefinitionAt 对拍 2 项**；遮蔽/未解析/确定性断言 |
+| P2 | framework | `runtime-go/gx/{snapshot,semantic}.go`：import gxcore → Snapshot（languageId=6, parserVersion=1）+ `semantic.Table`（精确边） | Snapshot SHA256 字节守卫、LocalTreeView 零 IPC、语义表精确边、词法作用域不串；framework 全量绿 |
+
+**关键实测**：gxcore AST 22 项测试全绿；gx adapter 5 项全绿；gox-core 全量 `go test ./...`（含 internal/lsp、compiler、typecheck）绿；framework 全量绿；byId 回归 16/16；Phase6 跨进程 17/17。
+
+### 7.2 Go 版本鸿沟决策（重要）
+
+- **事实**：gox-core 要求 go 1.27；framework 原 go 1.21。实验证明 go1.21 主模块**无法** import go1.27 依赖（`GOTOOLCHAIN=auto` 也不自动升级主模块）。
+- **决策**：framework `runtime-go/go.mod` 升级到 `go 1.27 / toolchain go1.27.4`，用 **pseudo-version** `github.com/robertpanvip/gox-core v0.0.0-20261209072032-884e7a32bbb5` 正式依赖（非本地 replace，远端 CI 可复现），新增 `go.sum`。
+- **配套**：沙箱注入 `GOTOOLCHAIN=local`，24 个调用 `go build/run/test` 的脚本统一在 shebang 后加 `export GOTOOLCHAIN=auto` + `export GOSUMDB=sum.golang.org`（工具链已缓存，无网络依赖）。已验证 byId/Phase6 脚本正常。
+- 语言核心仓保留 go 1.27（语言规范明确要求），未降级。
+
+### 7.3 提交
+
+- gox-core：`884e7a3`（`pkg/gxcore` 7 文件，1793 行），已推 `origin/main`。
+- framework：本仓提交，已推 `origin/research/pk-builder-native-ast`。
+
+### 7.4 仍待办（P3/P4，本轮未做）
+
+- **P3**：gox-lsp 改调 gxcore 统一核心，删两套符号表近似（§4）。
+- **P4**：idea-plugin 依赖 framework，`.gx` 走 byId PSI + 语义 RPC；移除假 PSI 与按名扫描；落 §3 测试集（ParsingTestCase / resolve / usages / rename / doc）。需先解决 idea-plugin 工作副本（当前 clone 被 502 挡，靠 API 逐文件读）。

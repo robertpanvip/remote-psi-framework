@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # research/pk-builder-native-ast 最小 PoC：
 #   Go 解析源码 -> 输出 token + 语法事件 -> Java PsiBuilder 构建 IntelliJ 原生 AST
 # 用法: ./run_pk_poc.sh ['foo = bar']

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 在 fork 仓库内编译并验证「进程内语义引擎 + 自定义契约」。
 #
 # 背景：inproc 包 import 了 fork 的 internal/ls、internal/project，Go 的 internal 可见性

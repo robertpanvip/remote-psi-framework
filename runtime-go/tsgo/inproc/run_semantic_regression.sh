@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # tsgo 进程内语义引擎「正式回归测试」驱动脚本。
 #
 # 与 build-in-fork.sh（demo main，打印 [OK] 人工判定）的区别：

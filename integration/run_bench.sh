@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # PSI 树查询 Benchmark（整改 P1-4）：先测数据，再决定是否扩展 NodeRecord 协议。
 # 结构：fanout（高扇出）与 chain（深嵌套）× 1k / 10k / 100k 节点。
 set -euo pipefail

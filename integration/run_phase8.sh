@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Remote PSI Runtime - Phase 8 分片映射验证（Go writer <-> Java segmented reader）
 # 目标：用小 segmentSize 强制单文件被映射为多个只读窗口，验证跨窗口读取 Header、
 # NodeRecord、StringTable、SourceText 与 Phase 2 查询索引仍然一致。

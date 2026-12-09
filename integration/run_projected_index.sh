@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # Phase 11 路线① 跨文档投影索引集成测试：Go semanticserver(投影索引) + Java 本地查询。
 # 验证：Go 算索引 -> Java 一次性拉快照 -> 本地零 RPC 跨文档查询 -> generation 换代。
 set -euo pipefail

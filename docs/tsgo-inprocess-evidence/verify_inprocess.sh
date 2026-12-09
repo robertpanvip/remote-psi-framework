@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# GX 核心依赖 go1.27：确保工具链自动切换（缓存已就绪，无需网络）
+export GOTOOLCHAIN=auto
+export GOSUMDB=sum.golang.org
 # 验证：fork tsgo 后可在同一进程内直调 TS 引擎，不经 LSP 子进程 / stdio / 网络。
 #
 # 结论：技术可行（20261207 实测通过）。本脚本从 GitHub 拉取 tsgo 源码（fork 等价物），
