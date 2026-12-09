@@ -658,8 +658,46 @@ break）。全量 gox-core 37 包、framework 26 包绿。
 
 **依赖升级**：framework pseudo-version `952522bf99dc` → `357789865640`。
 
-**提交**：gox-core `3577898`；framework 本提交（仅依赖升级 + 本节文档）。
+**提交**：gox-core `3577898`；framework `eb3bf07`（仅依赖升级 + 本节文档）。
 
-**剩余 gap**：跨包**符号跳转**（import 别的包里的符号）本次未覆盖——本实现仅支持
-同包多文件；跨包依赖类型图的 import/index 能力，留待 GX 包索引成熟。复杂类型推断
-（跨函数返回值、接口实现）亦需类型图进一步成熟。
+### §10.11 P6：跨包 selector 语义（import 符号跳转）
+
+对标 gopls `definition/import.txt`：消费方 `import myfoo "mod.com/foo"` 后写
+`myfoo.doFoo()`，光标在 `doFoo` 上应跨包跳到被导入包的 `pub func doFoo` 声明。
+这是 §10.10 记录的最后一块 gap，遵循"核心写 gox-core、LSP 与 PSI 共用"，未动编译器语义。
+
+**探查结论（关键依据）**：gxcore parser 把 selector `myfoo.doFoo()` 的两个标识符
+各自建成 `NIdentExpr`；本包作用域 `ResolveAt("doFoo")=nil`（正是缺口），但左侧别名
+`ResolveAt("myfoo")` 返回 `BkImport` 绑定、带 `ImportPath="mod.com/foo"`。目标包
+`pub func doFoo` 有 `NPubModifier` + 名字锚点。所以跨包解析可完全复用语义层已有信息，
+无需新建按名全局索引。
+
+**实现（`gxcore.Workspace`）**：
+- 每个 `wsGroup` 在建组时扫联合 AST，收集带 `NPubModifier` 的声明建 `pubDecls`
+  表（导出原名 → 声明锚点/区间/Role）。只认 pub 声明——私有符号对导入方不可见。
+- `crossResolve`：光标处 `selectorAt` 取 `(sel, alias)`，经 alias 的 `BkImport.ImportPath`
+  末段映射到目标 package 的 group，在 `pubDecls[sel]` 定位声明。别名与默认包名都支持。
+- 双向：`Definition/References/RenameTargetAt` 在调用点（`imp.Sym`）走 crossResolve；
+  在**声明侧**则用 `pubDeclAt` + `selectorRefsTo` 收集所有导入方的 selector 引用
+  （gopls "references on declaration" 语义）。`rename` 从任一侧发起都覆盖声明 + 全部导入方。
+- 隔离：左侧必须是能解析到 `BkImport` 的标识符——局部对象的同名字段选择
+  （`obj.doFoo`，obj 非 import）不误判为跨包。
+
+**顺带修一个真实 parser bug**：`pub type X` 原先未被 parseDeclarations 识别（switch
+只处理 `type` 与 `pub func`/`pub enum`），被当表达式解析、无 `TYPE_DECL`、无
+`NPubModifier`，导致跨包类型（如 `myfoo.Thing`）导出完全失效。已补 `pub type` 分支，
+加 `TestPubTypeDeclParsed` 守门。此前所有 `pub type` 的语义能力（含同包）都受影响，
+一并修复。
+
+**验证**：gxcore 10 个（别名/默认包名定义、私有不可见、类型 selector、调用点 refs/rename、
+局部字段隔离、多导入方覆盖、声明侧 refs/rename、pub type 守门）；桌面 LSP 3 个
+（跨包 definition/references/rename）；PSI 2 个（`Service.DefinitionCrossFile/
+RenameCrossFile` 跨包）。全量 gox-core 37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `357789865640` → `989f142dee0c`。
+
+**提交**：gox-core `989f142`；framework 本提交（依赖升级 + PSI 跨包测试 + 本节文档）。
+
+**剩余 gap**：复杂类型推断（跨函数返回值、接口实现）、GX 方法调用的跨包 receiver
+解析——均需类型图进一步成熟。点导入（`. "mod.com/foo"`）的裸名符号跳转未覆盖
+（gopls import.txt 有此场景，GX 侧需额外识别 dot-import）。

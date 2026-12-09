@@ -263,3 +263,42 @@ func TestServiceCrossFileRename(t *testing.T) {
 		t.Fatalf("跨文件 rename 应含 a.gx 与 b.gx，得到 %+v", edits)
 	}
 }
+
+// TestServiceCrossPackageDefinition 对标 gopls definition/import.txt：PSI 侧经
+// gxcore.Workspace 跨包解析 imp.Sym 到被导入包的 pub 声明。
+func TestServiceCrossPackageDefinition(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///xp_foo.gx", "file:///app_pkg.gx"
+	srcPkg := "package foo\n\npub func doFoo() {}\n"
+	srcApp := "package app\n\nimport myfoo \"mod.com/foo\"\n\nfunc run() {\n    myfoo.doFoo()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9201, 9301); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9202, 9302); err != nil { t.Fatal(err) }
+	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
+	def, err := svc.DefinitionCrossFile(uriApp, 5, col)
+	if err != nil { t.Fatal(err) }
+	if def == nil || def.URI != uriPkg || def.Name != "doFoo" {
+		t.Fatalf("跨包定义应跳 foo.gx doFoo，得到 %+v", def)
+	}
+}
+
+// TestServiceCrossPackageRename PSI 侧跨包 rename：声明 + selector 都改。
+func TestServiceCrossPackageRename(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///xr_foo.gx", "file:///app_rn.gx"
+	srcPkg := "package foo\n\npub func doFoo() {}\n"
+	srcApp := "package app\n\nimport myfoo \"mod.com/foo\"\n\nfunc run() {\n    myfoo.doFoo()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9211, 9311); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9212, 9312); err != nil { t.Fatal(err) }
+	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
+	edits, err := svc.RenameCrossFile(uriApp, 5, col, "doWork")
+	if err != nil { t.Fatal(err) }
+	var sawPkg, sawApp bool
+	for _, e := range edits {
+		if e.URI == uriPkg { sawPkg = true }
+		if e.URI == uriApp { sawApp = true }
+		if e.Replacement != "doWork" { t.Fatalf("replacement = %q", e.Replacement) }
+	}
+	if !sawPkg || !sawApp {
+		t.Fatalf("跨包 rename 应含 foo.gx 与 app.gx，得到 %+v", edits)
+	}
+}
