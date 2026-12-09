@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"remote-psi/runtime-go/gx"
@@ -15,7 +17,7 @@ func main() { let x = Greet("hi"); Greet(x) }
 
 func newTestServer(t *testing.T) (*server, string) {
 	t.Helper()
-	s := &server{svc: gx.NewService(t.TempDir())}
+	s := &server{svc: gx.NewService(t.TempDir()), docURI: map[uint64]string{}}
 	uri := "file:///gx/proto.gx"
 	r := s.dispatch(&command{
 		Op: "OPEN_DOCUMENT", URI: uri, Text: protoSample,
@@ -30,31 +32,61 @@ func newTestServer(t *testing.T) (*server, string) {
 	return s, uri
 }
 
-func TestDispatchByIDPath(t *testing.T) {
+// TestClientWireContract 固化 TcpSemanticRpcClient 依赖的关键字段契约。
+// 任何一个字段改名都会让 Kotlin 侧读到 0/空，链路静默失效——这是必须守住的 ABI。
+func TestClientWireContract(t *testing.T) {
 	s, uri := newTestServer(t)
 
-	// 用位置查询拿到 Greet 的定义 NodeID，再走 by-ID 主路径。
+	// RESOLVE 必须回 targetNodeId（客户端读它，不是 definition）。
 	def := s.dispatch(&command{Op: "DEFINITION", URI: uri, Line: 3, ByteCol: 24})
-	if !rOK(def, t) || def.Definition == nil || def.Definition.Name != "Greet" {
+	if !def.OK || def.Definition == nil || def.Definition.Name != "Greet" {
 		t.Fatalf("DEFINITION = %+v", def)
 	}
 	defID := def.Definition.NodeID
-	if defID == 0 {
-		t.Fatal("definition node id is 0")
-	}
 
-	hover := s.dispatch(&command{Op: "HOVER_BY_ID", URI: uri, NodeID: flexUint64(defID)})
-	if !rOK(hover, t) || hover.Hover == nil || hover.Hover.Name != "Greet" {
-		t.Fatalf("HOVER_BY_ID = %+v", hover)
-	}
-
-	usages := s.dispatch(&command{Op: "FIND_USAGES", URI: uri, NodeID: flexUint64(defID)})
-	if !rOK(usages, t) || len(usages.Usages) != 2 {
+	// FIND_USAGES 客户端只带 documentId（不带 uri），必须反查成功。
+	usages := s.dispatch(&command{Op: "FIND_USAGES", DocumentID: 7001, NodeID: flexUint64(defID)})
+	if !usages.OK || len(usages.Usages) != 2 {
 		t.Fatalf("FIND_USAGES = %+v, want 2 usages", usages)
 	}
 
+	// RESOLVE 客户端传的是引用节点（byId 树上被点击的标识符），不是定义节点。
+	refID := usages.Usages[0]
+	resolve := s.dispatch(&command{Op: "RESOLVE", URI: uri, NodeID: flexUint64(refID)})
+	if !resolve.OK || resolve.TargetNodeID == 0 || resolve.TargetNodeID != defID {
+		t.Fatalf("RESOLVE targetNodeId = %d, want %d (%+v)", resolve.TargetNodeID, defID, resolve)
+	}
+	b, _ := json.Marshal(resolve)
+	if !strings.Contains(string(b), `"targetNodeId"`) {
+		t.Fatalf("RESOLVE response missing targetNodeId: %s", b)
+	}
+
+	// HOVER 客户端发 offsetUtf16 并读 hover.contents。
+	off := utf16OffsetOf(protoSample, 3, 24)
+	hover := s.dispatch(&command{Op: "HOVER", URI: uri, OffsetUtf16: off})
+	if !hover.OK || hover.Hover == nil || hover.Hover.Contents == "" {
+		t.Fatalf("HOVER = %+v, want non-empty contents", hover)
+	}
+	if hover.Hover.Name != "Greet" {
+		t.Errorf("hover name = %q, want Greet", hover.Hover.Name)
+	}
+	b, _ = json.Marshal(hover)
+	if !strings.Contains(string(b), `"contents"`) {
+		t.Fatalf("HOVER response missing contents: %s", b)
+	}
+}
+
+func TestDispatchByIDPath(t *testing.T) {
+	s, uri := newTestServer(t)
+	def := s.dispatch(&command{Op: "DEFINITION", URI: uri, Line: 3, ByteCol: 24})
+	defID := def.Definition.NodeID
+
+	hover := s.dispatch(&command{Op: "HOVER_BY_ID", URI: uri, NodeID: flexUint64(defID)})
+	if !hover.OK || hover.Hover == nil || hover.Hover.Name != "Greet" {
+		t.Fatalf("HOVER_BY_ID = %+v", hover)
+	}
 	ren := s.dispatch(&command{Op: "RENAME", URI: uri, NodeID: flexUint64(defID), NewName: "Salute"})
-	if !rOK(ren, t) || len(ren.Edits) != 3 {
+	if !ren.OK || len(ren.Edits) != 3 {
 		t.Fatalf("RENAME = %+v, want 3 edits", ren)
 	}
 	for _, e := range ren.Edits {
@@ -66,43 +98,45 @@ func TestDispatchByIDPath(t *testing.T) {
 
 func TestDispatchPositionPath(t *testing.T) {
 	s, uri := newTestServer(t)
-
-	hover := s.dispatch(&command{Op: "HOVER", URI: uri, Line: 3, ByteCol: 24})
-	if !rOK(hover, t) || hover.Hover == nil || hover.Hover.Name != "Greet" {
+	hover := s.dispatch(&command{Op: "HOVER", URI: uri, OffsetUtf16: utf16OffsetOf(protoSample, 3, 24)})
+	if !hover.OK || hover.Hover == nil || hover.Hover.Name != "Greet" {
 		t.Fatalf("HOVER = %+v", hover)
 	}
-
 	refs := s.dispatch(&command{Op: "REFERENCES", URI: uri, Line: 3, ByteCol: 24})
-	if !rOK(refs, t) || len(refs.References) != 2 {
+	if !refs.OK || len(refs.References) != 2 {
 		t.Fatalf("REFERENCES = %+v, want 2", refs)
 	}
-
 	toks := s.dispatch(&command{Op: "SEMANTIC_TOKENS", URI: uri})
-	if !rOK(toks, t) || len(toks.SemanticTokens) == 0 {
-		t.Fatalf("SEMANTIC_TOKENS = empty")
+	if !toks.OK || len(toks.SemanticTokens) == 0 {
+		t.Fatal("SEMANTIC_TOKENS empty")
 	}
-	seenFunc := false
+	seen := false
 	for _, tk := range toks.SemanticTokens {
 		if tk.Name == "Greet" && tk.Role == semantic.RoleFunction {
-			seenFunc = true
+			seen = true
 		}
 	}
-	if !seenFunc {
+	if !seen {
 		t.Error("no Greet function semantic token")
+	}
+}
+
+func TestDispatchEmptyOps(t *testing.T) {
+	s, uri := newTestServer(t)
+	for _, op := range []string{"DIAGNOSE", "COMPLETE"} {
+		r := s.dispatch(&command{Op: op, URI: uri})
+		if !r.OK {
+			t.Errorf("%s should return ok (empty), got %+v", op, r)
+		}
 	}
 }
 
 func TestDispatchStaleRejected(t *testing.T) {
 	s, uri := newTestServer(t)
-	// 文档版本是 3；期望版本 2 的语义请求应被拒绝。
 	r := s.dispatch(&command{Op: "SEMANTIC_TOKENS", URI: uri, ExpectedVersion: 2})
-	if r.OK {
-		t.Fatal("stale request should be rejected")
+	if r.OK || !strings.Contains(r.Error, "stale") {
+		t.Fatalf("stale request not rejected: %+v", r)
 	}
-	if r.Error == "" || !contains(r.Error, "stale") {
-		t.Fatalf("stale error = %q", r.Error)
-	}
-	// 版本匹配应放行。
 	r = s.dispatch(&command{Op: "SEMANTIC_TOKENS", URI: uri, ExpectedVersion: 3})
 	if !r.OK {
 		t.Fatalf("matching version rejected: %s", r.Error)
@@ -111,9 +145,24 @@ func TestDispatchStaleRejected(t *testing.T) {
 
 func TestDispatchUnknownOp(t *testing.T) {
 	s, uri := newTestServer(t)
-	r := s.dispatch(&command{Op: "NOPE", URI: uri})
-	if r.OK {
+	if r := s.dispatch(&command{Op: "NOPE", URI: uri}); r.OK {
 		t.Fatal("unknown op should fail")
+	}
+}
+
+func TestUtf16ToLineCol(t *testing.T) {
+	src := "package main\n\nlet x = 1\n"
+	// "package main"(12) + \n + \n = 14 code units，offset 14 落在第 2 行行首。
+	if l, c := utf16ToLineCol(src, 14); l != 2 || c != 0 {
+		t.Errorf("offset 14 = (%d,%d), want (2,0)", l, c)
+	}
+	// 非 BMP emoji = 2 UTF-16 code unit / 4 字节。
+	s2 := "a😀b\nfoo"
+	if l, c := utf16ToLineCol(s2, 4); l != 0 || c != 6 {
+		t.Errorf("emoji offset 4 = (%d,%d), want (0,6)", l, c)
+	}
+	if l, c := utf16ToLineCol(s2, 5); l != 1 || c != 0 {
+		t.Errorf("emoji offset 5 = (%d,%d), want (1,0)", l, c)
 	}
 }
 
@@ -127,20 +176,15 @@ func TestFlexUint64String(t *testing.T) {
 	}
 }
 
-func rOK(r response, t *testing.T) bool {
-	t.Helper()
-	if !r.OK {
-		t.Logf("response error: %s", r.Error)
-		return false
-	}
-	return true
-}
-
-func contains(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
+// utf16OffsetOf 把 (line,byteCol) 转成 UTF-16 offset（本样本全 ASCII，等价字节偏移）。
+func utf16OffsetOf(src string, line, col int) int {
+	off := 0
+	curLine := 0
+	for i := 0; i < len(src) && curLine < line; i++ {
+		if src[i] == '\n' {
+			curLine++
 		}
+		off = i + 1
 	}
-	return false
+	return off + col
 }

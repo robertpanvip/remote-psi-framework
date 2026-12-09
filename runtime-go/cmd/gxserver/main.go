@@ -1,13 +1,20 @@
-// gxserver 是 GX 语言（.gx）的 Remote PSI 后端进程。
+// gxserver 是 GX 语言（.gx）的 Remote PSI 语义后端进程。
 //
-// 与 tsgoserver 不同，它不拉起外部 LSP：语言语义全部来自 gox-core 统一核心
-// （gxcore.Parse/Analyze/Query），本进程只负责：
-//   - 发布不可变 Snapshot（PSI 基础树，languageId=6）
-//   - 物化精确语义边（refToDef/defToRefs）到 semantic.Table
-//   - 暴露 by-ID 主路径（RESOLVE/FIND_USAGES/RENAME/HOVER_BY_ID）与
-//     位置兜底路径（DEFINITION/HOVER/REFERENCES，0 基 line+byteCol）
+// 与 tsgoserver 一样说 framework 的 line-JSON over TCP 协议（首行 PORT），
+// 可被 dev.remotepsi.semantic.TcpSemanticRpcClient 直接消费——Kotlin 侧零改动
+// 即可把 .gx 文档接到真实 GX 语义。区别：不拉外部 LSP，语义全部来自 gox-core
+// 统一核心（gxcore.Parse/Analyze/Query），framework 只编码 Snapshot + 精确语义边。
 //
-// IDEA 侧只通过 SnapshotReader + SemanticRpcClient 消费，不感知 gxcore。
+// 对齐 TcpSemanticRpcClient 的 wire 契约（关键，勿随意改字段名）：
+//
+//	OPEN_DOCUMENT  {uri,text,documentId,snapshotId,version} -> ok
+//	RESOLVE        {uri,nodeId,expectedVersion} -> ok,snapshotId,version,targetNodeId
+//	FIND_USAGES    {documentId,nodeId}          -> ok,snapshotId,version,usages[]
+//	RENAME         {uri,nodeId,newName,expectedVersion} -> ok,snapshotId,version,edits[]
+//	HOVER          {uri,offsetUtf16,expectedVersion} -> ok,snapshotId,version,hover{contents,startUtf16,endUtf16}
+//	SEMANTIC_TOKENS{uri,expectedVersion}        -> ok,snapshotId,version,semanticTokens[]
+//	DIAGNOSE/COMPLETE -> ok,snapshotId,version,空数组（GX 当前不产出诊断/补全，保链路不报错）
+//	SNAPSHOT_PATH  {uri} -> ok,snapshotPath
 package main
 
 import (
@@ -43,65 +50,100 @@ func (v *flexUint64) UnmarshalJSON(b []byte) error {
 func (v flexUint64) u64() uint64 { return uint64(v) }
 
 type command struct {
-	Op        string     `json:"op"`
-	DocumentID flexUint64 `json:"documentId"`
-	SnapshotID flexUint64 `json:"snapshotId"`
-	Version    flexUint64 `json:"version"`
-	// ExpectedVersion：调用方断言的文档版本（0 = 不校验）。语义操作过期直接拒绝。
+	Op              string     `json:"op"`
+	DocumentID      flexUint64 `json:"documentId"`
+	SnapshotID      flexUint64 `json:"snapshotId"`
+	Version         flexUint64 `json:"version"`
 	ExpectedVersion flexUint64 `json:"expectedVersion"`
 	URI             string     `json:"uri"`
 	Text            string     `json:"text"`
-	// 位置兜底路径用 0 基 line + byteCol；by-ID 路径用 NodeID。
-	Line   int        `json:"line"`
-	ByteCol int       `json:"byteCol"`
-	NodeID flexUint64 `json:"nodeId"`
-	NewName string    `json:"newName"`
+	// 客户端 HOVER/COMPLETE 用 offsetUtf16；位置兜底 DEFINITION/REFERENCES 用 line/byteCol。
+	OffsetUtf16 int        `json:"offsetUtf16"`
+	Line        int        `json:"line"`
+	ByteCol     int        `json:"byteCol"`
+	NodeID      flexUint64 `json:"nodeId"`
+	NewName     string     `json:"newName"`
+}
+
+// hoverOut 对齐客户端读取的 hover 对象：必须有 contents（Java 侧 String.valueOf）。
+// 额外保留 name/typeText/doc 供诊断与富展示。
+type hoverOut struct {
+	Contents   string `json:"contents"`
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+	Name       string `json:"name,omitempty"`
+	TypeText   string `json:"typeText,omitempty"`
+	Doc        string `json:"doc,omitempty"`
+	Role       int    `json:"role,omitempty"`
 }
 
 type response struct {
-	OK           bool                     `json:"ok"`
-	Error        string                   `json:"error,omitempty"`
-	DocumentID   uint64                   `json:"documentId,omitempty"`
-	SnapshotID   uint64                   `json:"snapshotId,omitempty"`
-	Version      uint64                   `json:"version,omitempty"`
-	SnapshotPath string                   `json:"snapshotPath,omitempty"`
-	NodeCount    int                      `json:"nodeCount,omitempty"`
-	LanguageID   uint32                   `json:"languageId,omitempty"`
-	Definition   *gx.DefOut               `json:"definition,omitempty"`
-	Hover        *gx.HoverOut             `json:"hover,omitempty"`
-	References   []gx.RefOut              `json:"references,omitempty"`
-	Usages       []uint64                 `json:"usages,omitempty"`
-	TargetNodeID uint64                   `json:"targetNodeId,omitempty"`
-	Edits        []gx.TextEditOut         `json:"edits,omitempty"`
+	OK             bool                     `json:"ok"`
+	Error          string                   `json:"error,omitempty"`
+	DocumentID     uint64                   `json:"documentId,omitempty"`
+	SnapshotID     uint64                   `json:"snapshotId,omitempty"`
+	Version        uint64                   `json:"version,omitempty"`
+	SnapshotPath   string                   `json:"snapshotPath,omitempty"`
+	NodeCount      int                      `json:"nodeCount,omitempty"`
+	LanguageID     uint32                   `json:"languageId,omitempty"`
+	Definition     *gx.DefOut               `json:"definition,omitempty"`
+	TargetNodeID   uint64                   `json:"targetNodeId,omitempty"`
+	Hover          *hoverOut                `json:"hover,omitempty"`
+	References     []gx.RefOut              `json:"references,omitempty"`
+	Usages         []uint64                 `json:"usages,omitempty"`
+	Edits          []gx.TextEditOut         `json:"edits,omitempty"`
 	SemanticTokens []semantic.SemanticToken `json:"semanticTokens,omitempty"`
-	ElapsedMs    int64                    `json:"elapsedMs,omitempty"`
+	Diagnostics    []struct{}               `json:"diagnostics,omitempty"`
+	Completions    []struct{}               `json:"completions,omitempty"`
+	ElapsedMs      int64                    `json:"elapsedMs,omitempty"`
 }
 
 type server struct {
-	svc *gx.Service
+	svc      *gx.Service
+	listener net.Listener // SHUTDOWN 时关闭，唤醒 accept 循环
+	// documentId -> uri：FIND_USAGES 客户端只带 documentId，反查后定位文档。
+	docURI map[uint64]string
+	done   chan struct{} // SHUTDOWN 时关闭，accept 循环据此优雅退出
 }
 
-// semanticOps 是需要版本校验的语义操作集合。
-var semanticOps = map[string]bool{
-	"DEFINITION": true, "REFERENCES": true, "RESOLVE": true,
-	"FIND_USAGES": true, "RENAME": true, "HOVER": true,
-	"HOVER_BY_ID": true, "SEMANTIC_TOKENS": true,
+func (s *server) shutdown() {
+	if s.done != nil {
+		select {
+		case <-s.done: // 已关闭
+		default:
+			close(s.done)
+		}
+	}
+	if s.listener != nil {
+		_ = s.listener.Close()
+	}
 }
+
+// versionedOps 需要版本校验的语义操作（对齐 tsgoserver 的 P1-6 整改）。
+var versionedOps = map[string]bool{
+	"RESOLVE": true, "FIND_USAGES": true, "RENAME": true,
+	"HOVER": true, "SEMANTIC_TOKENS": true, "DIAGNOSE": true, "COMPLETE": true,
+}
+
+func elapsed(t time.Time) int64 { return time.Since(t).Milliseconds() }
 
 func (s *server) dispatch(c *command) response {
 	start := time.Now()
-	// 版本校验：调用方携带 expectedVersion 且 >0 时，与文档当前版本不一致即拒绝。
-	if semanticOps[c.Op] {
-		if ev := c.ExpectedVersion.u64(); ev > 0 {
-			m, err := s.svc.Meta(c.URI)
-			if err != nil {
-				return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
-			}
-			if m.Version != ev {
-				return response{OK: false,
-					Error: fmt.Sprintf("stale request: expected version %d, document at %d", ev, m.Version),
-					ElapsedMs: elapsed(start)}
-			}
+
+	// 版本校验：expectedVersion>0 且与文档当前版本不符 -> 过期请求直接拒绝。
+	if versionedOps[c.Op] && c.ExpectedVersion.u64() > 0 {
+		uri := c.URI
+		if c.Op == "FIND_USAGES" { // 客户端该 op 只带 documentId
+			uri = s.docURI[c.DocumentID.u64()]
+		}
+		m, err := s.svc.Meta(uri)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		if m.Version != c.ExpectedVersion.u64() {
+			return response{OK: false,
+				Error: fmt.Sprintf("stale request: expected version %d, document at %d",
+					c.ExpectedVersion.u64(), m.Version), ElapsedMs: elapsed(start)}
 		}
 	}
 
@@ -111,67 +153,96 @@ func (s *server) dispatch(c *command) response {
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
+		s.docURI[c.DocumentID.u64()] = c.URI
 		return response{
 			OK: true, DocumentID: res.DocumentID, SnapshotID: res.SnapshotID,
 			Version: res.Version, SnapshotPath: res.SnapshotPath,
 			NodeCount: res.NodeCount, LanguageID: res.LanguageID, ElapsedMs: elapsed(start),
 		}
+
 	case "RESOLVE":
 		def, err := s.svc.ResolveNodeID(c.URI, c.NodeID.u64())
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, Definition: def, ElapsedMs: elapsed(start)}, m)
+		r := response{OK: true, Definition: def, ElapsedMs: elapsed(start)}
+		if def != nil {
+			r.TargetNodeID = def.NodeID // 客户端读 targetNodeId
+		}
+		return withMeta(r, metaOf(s.svc.Meta(c.URI)))
+
 	case "FIND_USAGES":
-		ids, err := s.svc.FindUsagesNodeID(c.URI, c.NodeID.u64())
+		uri := c.URI
+		if uri == "" {
+			uri = s.docURI[c.DocumentID.u64()]
+		}
+		ids, err := s.svc.FindUsagesNodeID(uri, c.NodeID.u64())
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, Usages: ids, ElapsedMs: elapsed(start)}, m)
+		return withMeta(response{OK: true, Usages: ids, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(uri)))
+
 	case "RENAME":
 		edits, err := s.svc.RenameNodeID(c.URI, c.NodeID.u64(), c.NewName)
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, Edits: edits, ElapsedMs: elapsed(start)}, m)
-	case "HOVER_BY_ID":
+		return withMeta(response{OK: true, Edits: edits, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "HOVER":
+		// 客户端发 offsetUtf16；gxcore.Query 入口是 (line, byteCol)，先转换。
+		line, col := utf16ToLineCol(sourceOf(s.svc, c.URI), c.OffsetUtf16)
+		h, err := s.svc.Hover(c.URI, line, col)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		r := response{OK: true, ElapsedMs: elapsed(start)}
+		if h != nil {
+			r.Hover = hoverFrom(h)
+		}
+		return withMeta(r, metaOf(s.svc.Meta(c.URI)))
+
+	case "HOVER_BY_ID": // 扩展：byId 直查（GX 主路径，客户端暂未用）
 		h, err := s.svc.HoverNodeID(c.URI, c.NodeID.u64())
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, Hover: h, ElapsedMs: elapsed(start)}, m)
-	case "DEFINITION":
-		def, err := s.svc.Definition(c.URI, c.Line, c.ByteCol)
-		if err != nil {
-			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		r := response{OK: true, ElapsedMs: elapsed(start)}
+		if h != nil {
+			r.Hover = hoverFrom(h)
 		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, Definition: def, ElapsedMs: elapsed(start)}, m)
-	case "HOVER":
-		h, err := s.svc.Hover(c.URI, c.Line, c.ByteCol)
-		if err != nil {
-			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
-		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, Hover: h, ElapsedMs: elapsed(start)}, m)
-	case "REFERENCES":
-		refs, err := s.svc.References(c.URI, c.Line, c.ByteCol)
-		if err != nil {
-			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
-		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, References: refs, ElapsedMs: elapsed(start)}, m)
+		return withMeta(r, metaOf(s.svc.Meta(c.URI)))
+
 	case "SEMANTIC_TOKENS":
 		tokens, err := s.svc.SemanticTokens(c.URI)
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
-		m, _ := s.svc.Meta(c.URI)
-		return withMeta(response{OK: true, SemanticTokens: tokens, ElapsedMs: elapsed(start)}, m)
+		return withMeta(response{OK: true, SemanticTokens: tokens, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "DIAGNOSE", "COMPLETE":
+		// GX 当前不产出诊断/补全；返回 ok + 空数组，保持 prefetch 链路不报错。
+		return withMeta(response{OK: true, Diagnostics: []struct{}{}, Completions: []struct{}{},
+			ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "DEFINITION": // 扩展：位置查定义（line/byteCol）
+		def, err := s.svc.Definition(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		r := response{OK: true, Definition: def, ElapsedMs: elapsed(start)}
+		if def != nil {
+			r.TargetNodeID = def.NodeID
+		}
+		return withMeta(r, metaOf(s.svc.Meta(c.URI)))
+
+	case "REFERENCES": // 扩展：位置查引用（line/byteCol）
+		refs, err := s.svc.References(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, References: refs, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
 	case "SNAPSHOT_PATH":
 		m, err := s.svc.Meta(c.URI)
 		if err != nil {
@@ -179,12 +250,33 @@ func (s *server) dispatch(c *command) response {
 		}
 		return response{OK: true, SnapshotPath: m.SnapshotPath, SnapshotID: m.SnapshotID,
 			Version: m.Version, ElapsedMs: elapsed(start)}
+
 	case "SHUTDOWN":
 		return response{OK: true}
 	default:
 		return response{OK: false, Error: "unknown op: " + c.Op}
 	}
 }
+
+func hoverFrom(h *gx.HoverOut) *hoverOut {
+	o := &hoverOut{
+		Contents: h.Doc, StartUtf16: h.StartUtf16, EndUtf16: h.EndUtf16,
+		Name: h.Name, TypeText: h.TypeText, Doc: h.Doc, Role: h.Role,
+	}
+	if o.Contents == "" {
+		o.Contents = h.TypeText
+	}
+	if o.Contents == "" {
+		o.Contents = h.Name
+	}
+	return o
+}
+
+// sourceOf 从已打开文档取源码（HOVER 的 offset→line/col 转换需要）。
+func sourceOf(svc *gx.Service, uri string) string { return svc.Source(uri) }
+
+// metaOf 把 Meta 的 (值,错误) 压成单值，便于内联到 withMeta。
+func metaOf(m *gx.DocMeta, _ error) *gx.DocMeta { return m }
 
 func withMeta(r response, m *gx.DocMeta) response {
 	if m != nil {
@@ -193,7 +285,40 @@ func withMeta(r response, m *gx.DocMeta) response {
 	return r
 }
 
-func elapsed(t time.Time) int64 { return time.Since(t).Milliseconds() }
+// utf16ToLineCol 把 UTF-16 code-unit offset 转成 0 基 (line, byteCol)。
+// byteCol 是 gxcore.Query 的入口约定（按字节列），故先 UTF-16→字节偏移再数行。
+func utf16ToLineCol(src string, off int) (int, int) {
+	if off <= 0 || src == "" {
+		return 0, 0
+	}
+	// UTF-16 code-unit offset -> byte offset。
+	units, byteOff := 0, len(src)
+	for i, r := range src {
+		if units >= off {
+			byteOff = i
+			break
+		}
+		if r > 0xFFFF { // 非 BMP：2 个 code unit（surrogate pair）
+			units += 2
+		} else {
+			units++
+		}
+	}
+	if byteOff > len(src) {
+		byteOff = len(src)
+	}
+	// byte offset -> (line, byteCol)。
+	line, col := 0, 0
+	for i := 0; i < byteOff; i++ {
+		if src[i] == '\n' {
+			line++
+			col = 0
+		} else {
+			col++
+		}
+	}
+	return line, col
+}
 
 func main() {
 	port := flag.Int("port", 0, "TCP port (0 = auto-assign)")
@@ -214,12 +339,17 @@ func main() {
 	fmt.Printf("PORT %d\n", ln.Addr().(*net.TCPAddr).Port)
 	_ = os.Stdout.Sync()
 
-	srv := &server{svc: svc}
+	srv := &server{svc: svc, listener: ln, docURI: map[uint64]string{}, done: make(chan struct{})}
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "accept:", err)
-			continue
+			select {
+			case <-srv.done: // SHUTDOWN 触发的关闭：优雅退出
+				return
+			default:
+				fmt.Fprintln(os.Stderr, "accept:", err)
+				continue
+			}
 		}
 		go handleConn(conn, srv)
 	}
@@ -245,6 +375,7 @@ func handleConn(conn net.Conn, srv *server) {
 		}
 		if c.Op == "SHUTDOWN" {
 			send(writer, response{OK: true})
+			srv.shutdown()
 			return
 		}
 		send(writer, srv.dispatch(&c))

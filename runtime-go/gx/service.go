@@ -150,6 +150,15 @@ func (s *Service) Meta(uri string) (*DocMeta, error) {
 	}, nil
 }
 
+// Source 返回该文档最近一次 open 的源码文本（供 offsetUtf16→line/col 转换）。
+func (s *Service) Source(uri string) string {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return ""
+	}
+	return d.text
+}
+
 func defOut(nodeID uint64, t *semantic.Table) *DefOut {
 	sym, ok := t.SymbolByID(nodeID)
 	if !ok {
