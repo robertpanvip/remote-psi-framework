@@ -495,3 +495,29 @@ parser parity 防线。全量 Go 测试 + vet 全绿。
 
 **至此三门移植语言（simplelang / tsgo / toml）全部接入**「Snapshot → LocalTreeView
 对象树 → 结构 op 零 IPC」链路；语义 op 未绑定符号表时一律回退跨进程 Kotlin，机制不变。
+
+## 20. tsgo 引用跳转正式回归测试（2026-12-09）
+
+用户："Tsgo 呢能测试出来引用跳转这些吗" → "可以，第一个吧"（把 tsgo 跳转/引用做成可重复跑的正式回归测试）。
+
+**背景**：tsgo 语义能力此前只有 demo main（`engine_test_main.go`，靠打印 `[OK]` 人工判定）与
+`verify_inprocess.sh` 探针，证明"语义可算"但没有硬断言、退出码不代表结果，不能进 CI。
+实测确认能力存在：Definition（调用点 `add(1,2)` → 声明 @9）、References（4 处）、
+Rename（4 edits）、Diagnose（TS2322/2304/1003）、Complete（52）、SemanticTokens（12）。
+
+**本轮**：新增 `engine_semantic_test.go`（build tag `tsgo_inproc`，`testing.T` 硬断言）：
+- `TestTsgoSemanticDefinitionAndReferences`：跳转目标 offset 精确落在函数声明的 `add`
+  `[9,12)`、nodeId 非零且重复解析稳定；`wrong` 的引用恰为 4 处、各 offset 合法且含声明点。
+- `TestTsgoSemanticDiagnoseRenameTokens`：三类诊断 code（纯数字 2322/2304/1003）、
+  rename 4 edits 且 replacement 一致、语义高亮含 `add` 声明 token。
+- `TestTsgoSemanticStaleVersionRejection`：过期版本被拒。
+- 修一个测试假设错误：诊断 code 是纯数字（`codeOf` 用 strconv），demo 的 `TS` 是显示前缀。
+
+**驱动**：新增 `run_semantic_regression.sh`（不改原 demo 脚本）——自动确保 fork + Go 1.26、
+拷引擎/helpers/测试进 `typescript-go/internal/rpsi/`、带 `-tags tsgo_inproc` 跑 `go test`，
+**退出码即结果**（pass=0），可直接接 CI。实测 3 测试全过、`PASS`、退出码 0。
+
+**边界**：测试跑在 fork module 树内（internal 包可见性约束），主仓库 `go test ./...` 因 build
+tag 隔离不受影响、全绿 + vet 干净。语义 nodeId 仍是 inproc 的 `stableNodeID(uri,off)`
+（另一套派生），仅验证引擎语义正确性；生产 LSP 路径用 `NodeIDAtOffset` 映射回 token 树/Snapshot
+同源 id（见 §19 前 tsgo 分析），两者不混用。
