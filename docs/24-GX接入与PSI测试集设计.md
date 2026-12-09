@@ -384,8 +384,38 @@ null → 回退 lexer-only 树 + 词法高亮（可降级，不破坏无后端�
 （test runtime `bundledModule:intellij-platform-test-runtime` 解析失败 + 无 X11），故 §3 的
 ParsingTestCase/resolve/usages/rename/doc 平台测试需在有完整 IDEA 测试框架的环境执行。
 
-### 9.3 仍待办（P4 收尾）
+### 9.4 测试集落地（§3 的适配）
 
-- idea-plugin 无 `.git`（tarball），需 `git init` + 接远端后提交本批接线。
-- §3 PSI 测试集（ParsingTestCase / resolve / usages / rename / doc）落地为平台测试，需完整测试框架环境跑。
-- 真实 IDE 冒烟：配 `-Dgx.semantic.server=<gxserver> -Dgx.semantic.out=<dir>` 打开 .gx 验证 hover/跳转/引用。
+P4 采用「外部 gxserver + framework 原生树」架构，`.gx` 不再由本地 `GxParserDefinition`
+产出语义树，故 §3.2 的 `ParsingTestCase`（直接喂 ParserDefinition）**不适用于本架构**。
+按 §3.4「ground truth 锚定 gxcore」的原则，测试集改为三层，均可运行：
+
+| 层 | 测试 | 覆盖 §3 能力 | 位置 |
+|---|---|---|---|
+| 结构层 | `gxcore.Parse` AST 逐节点断言 + Snapshot SHA256 字节守卫 + 本地对象树零 IPC | parser（结构） | gox-core `query_test.go` / framework `gx_test.go` |
+| Go wire 层 | `TestClientWireContract` + `TestWireEndToEnd`（真子进程完整 wire） | 协议 ABI | framework `cmd/gxserver` |
+| JVM RPC 层 | `GxSemanticRpcTest`：**真 TcpSemanticRpcClient 连真 gxserver**，覆盖 resolve/findUsages/rename/hover/semanticTokens | resolve / usages / rename / doc(hover) | idea-plugin `framework/GxSemanticRpcTest.kt` |
+
+`GxSemanticRpcTest` 用 `-Dgx.test.server=<gxserver>` 启用（未配置 skip，CI 安全）；本轮
+实测 **1/1 通过**。`GxDocumentIdentityTest` 4/4 通过。这补上了 Go 侧模拟客户端 E2E 覆盖
+不到的「Java 具体客户端 + wire 契约」边界——即 IDEA 插件真实消费路径。
+
+**平台层（ParsingTestCase / inline 标记 resolve / DocumentationProvider）**仍需完整 IDEA
+测试框架环境（沙箱因 test runtime 解析失败 + 无 X11 无法跑），保留为后续 CI 补项；
+其语义基准已由上述三层可运行测试覆盖。
+
+**修复的真实 bug**：framework `build_main_kotlin.sh` 的 javac 未加 `--release 21`，
+JDK25 编出 v69 字节码，Java 21 IDE 加载 framework jar 会抛 `UnsupportedClassVersionError`。
+已加 `--release 21` 重编（TcpRpcChannel v65）并重打包 jar（92dc03d）。
+
+### 9.5 提交汇总
+
+- **gox-core**：`a3223e5`（gxcore by-ID 查询）。
+- **framework**（`research/pk-builder-native-ast`）：`6e32cc3`（GX 服务）、`334c69f`（wire 对齐+E2E）、`47327ab`（文档）、`92dc03d`（SYMBOLS + Java21 兼容）。
+- **idea-plugin**（`feat/p4-framework-bypass`）：`c7a2b08`（接线）、`167ea90`（JVM RPC 测试 + jar 重打包）。
+
+### 9.6 仍待办（P4 收尾）
+
+- 真实 IDE 冒烟：配 `-Dgx.semantic.server=<gxserver> -Dgx.semantic.out=<dir>` 打开 .gx 验证 hover/跳转/引用（本沙箱无 GUI，无法执行）。
+- 平台层 PSI 测试（ParsingTestCase / inline 标记）在完整 IDEA 测试框架 CI 上补跑。
+- idea-plugin 分支 `feat/p4-framework-bypass` 待合入 `main`（已推送远端，可发 PR）。
