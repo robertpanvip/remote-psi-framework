@@ -77,6 +77,14 @@ type hoverOut struct {
 	Role       int    `json:"role,omitempty"`
 }
 
+// symbolOut 对齐 TcpSemanticRpcClient.symbols() 读取的 {nodeId,name,kind}。
+// kind: 1=定义, 2=引用（与 semantic.KindDefinition/KindReference 一致）。
+type symbolOut struct {
+	NodeID uint64 `json:"nodeId"`
+	Name   string `json:"name"`
+	Kind   int    `json:"kind"`
+}
+
 type response struct {
 	OK             bool                     `json:"ok"`
 	Error          string                   `json:"error,omitempty"`
@@ -93,6 +101,7 @@ type response struct {
 	Usages         []uint64                 `json:"usages,omitempty"`
 	Edits          []gx.TextEditOut         `json:"edits,omitempty"`
 	SemanticTokens []semantic.SemanticToken `json:"semanticTokens,omitempty"`
+	Symbols        []symbolOut              `json:"symbols,omitempty"`
 	Diagnostics    []struct{}               `json:"diagnostics,omitempty"`
 	Completions    []struct{}               `json:"completions,omitempty"`
 	ElapsedMs      int64                    `json:"elapsedMs,omitempty"`
@@ -219,6 +228,22 @@ func (s *server) dispatch(c *command) response {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
 		return withMeta(response{OK: true, SemanticTokens: tokens, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "SYMBOLS":
+		// 客户端 symbols() 用 documentId 枚举 nodeId（测试/诊断路径）。
+		uri := c.URI
+		if uri == "" {
+			uri = s.docURI[c.DocumentID.u64()]
+		}
+		syms, err := s.svc.Symbols(uri)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		out := make([]symbolOut, 0, len(syms))
+		for _, sym := range syms {
+			out = append(out, symbolOut{NodeID: sym.NodeID, Name: sym.Name, Kind: sym.Kind})
+		}
+		return withMeta(response{OK: true, Symbols: out, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(uri)))
 
 	case "DIAGNOSE", "COMPLETE":
 		// GX 当前不产出诊断/补全；返回 ok + 空数组，保持 prefetch 链路不报错。

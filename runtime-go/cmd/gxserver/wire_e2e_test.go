@@ -113,6 +113,12 @@ func TestWireEndToEnd(t *testing.T) {
 		t.Fatalf("HOVER = %+v", hover)
 	}
 
+	// SYMBOLS：客户端 symbols() 用 documentId 枚举 nodeId（§3 测试集枚举符号）。
+	syms := call(map[string]any{"op": "SYMBOLS", "documentId": 7001})
+	if !syms.OK || len(syms.Symbols) == 0 {
+		t.Fatalf("SYMBOLS = %+v", syms)
+	}
+
 	// SHUTDOWN 后子进程应优雅退出。
 	call(map[string]any{"op": "SHUTDOWN"})
 	done := make(chan error, 1)

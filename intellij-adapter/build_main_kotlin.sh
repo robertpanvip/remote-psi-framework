@@ -44,7 +44,9 @@ fi
 if [ "$JCOUNT" -gt 0 ]; then
   echo "===== javac: $JCOUNT Java files (remaining) ====="
   cat /tmp/rpsi-main-srcs.txt /tmp/rpsi-main-java.txt > /tmp/rpsi-main-alljava.txt
-  "$JDK/bin/javac" -cp "$CP:$OUT" -d "$OUT" @/tmp/rpsi-main-alljava.txt 2>&1 | head -40
+  # --release 21：产物须在 Java 21 IDE（idea-plugin jvmToolchain=21）上可加载；
+  # 不用 --release 时 JDK25 javac 默认产 v69 字节码，Java 21 运行时抛 UnsupportedClassVersionError。
+  "$JDK/bin/javac" --release 21 -cp "$CP:$OUT" -d "$OUT" @/tmp/rpsi-main-alljava.txt 2>&1 | head -40
   [ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
 fi
 

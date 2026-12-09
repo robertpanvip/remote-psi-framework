@@ -300,3 +300,12 @@ func (s *Service) SemanticTokens(uri string) ([]semantic.SemanticToken, error) {
 	}
 	return d.table.SemanticTokens(), nil
 }
+
+// Symbols 返回全部符号（供 TcpSemanticRpcClient.symbols() 枚举 nodeId 定位引用/声明）。
+func (s *Service) Symbols(uri string) ([]semantic.Symbol, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	return d.table.Symbols(), nil
+}
