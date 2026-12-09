@@ -914,5 +914,29 @@ gox-core 37 包、framework 26 包绿。
 
 **提交**：gox-core `0039437`；framework 本提交。
 
+**§10.18b 类型图链路 identity 补齐（同批收尾）**：上轮 §10.18 只统一了 selector /
+点导入 / 补全 / 签名切包，`buildTypeIndex` 里 `typeKey.pkg` / `methodKey.recv.pkg`
+仍用 package 声明名，而 `w.types` / `w.groups` 以 identity 为 key——传 ImportPath
+后二者不一致。3 个隐藏 bug：
+1. `resolveMethodCall` 用 `key.pkg(identity) != g.pkg(声明名)` 判跨包，恒真，本包
+   私有方法被误当跨包私有而过滤（Definition/Hover 丢失）。
+2. `interfaceAt` 用 `w.types[mi.recv.pkg]`（声明名）查接口，传 ImportPath 后查不到，
+   Implementation 从接口方法名发起时实现集为空。
+3. `methodInfoAt` 遍历全部 group 用 anchor 偏移匹配方法声明，而各 group 拼接源码
+   都从 0 计偏移，同名包相同源码的 anchor 碰撞——从 a/util 声明查引用会串到 b/util。
+
+修复：三处 key 构造改用 `g.identity`；可见性判断改 `key.pkg != g.identity`；
+`methodInfoAt` 限定光标所属 group 的 `w.types[g.identity]`；Hover 类型文本用
+`pkgFromImportPath(mi.recv.pkg)` 取包名末段显示（避免完整路径）。
+
+**验证**：gxcore 新增 9 个守门测试（`samepkg_typelink_test.go`：本包私有方法可见、
+同名包 method/type definition 不串、声明侧 method references 不串、传路径 Implementation、
+typeKey identity 白盒、completion 不串、implementation 跨包定位不串、Hover 短包名），
+全量零回归。
+
+**依赖升级**：framework pseudo-version `00394376e2ef` → `d6d29c430b60`。
+
+**提交**：gox-core `d6d29c4`；framework 本提交。
+
 **剩余缺口**：结构化 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` /
 泛型类型文本；链式 receiver 的 completion（`b.inner.` / `makeThing().` 补全未覆盖）。
