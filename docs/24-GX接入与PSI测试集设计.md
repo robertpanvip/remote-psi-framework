@@ -698,6 +698,42 @@ RenameCrossFile` 跨包）。全量 gox-core 37 包、framework 26 包绿。
 
 **提交**：gox-core `989f142`；framework 本提交（依赖升级 + PSI 跨包测试 + 本节文档）。
 
+点导入（`. "mod.com/foo"`）裸名跳转已在 §10.13 补齐。
+
+### §10.13 P7：点导入裸名跨包语义
+
+对标 gopls `definition/import.txt` 的 dot-import 场景：`import . "mod.com/foo"` 后
+直接写 `doFoo()`，光标在裸名 `doFoo` 上应跨包跳到被导入包的 `pub func doFoo`。
+这是 §10.11 明确留下的最后一块 import 相关 gap。
+
+**探查结论**：`compiler.Bindings.scanImport` 有意跳过 `.` / `_` 导入
+（`scope.go collectImportSpecs` 过滤），所以裸名在本包作用域无绑定可解析；
+跨包 selector 的 `BkImport.ImportPath` 路径在这里不可用。但源码 token 流中
+`import . "path"` 是显式声明，可据此建立「点导入路径 → 目标 package group →
+pubDecls」映射，仍然不按名字全局扫描。
+
+**实现（`gxcore.Workspace`）**：
+- `wsGroup.buildGroup` 收集每份文档的 dot-import 路径（`dotImportPaths` 同时支持
+  单条与 `import ( ... )` 分组形态）；被导入包的 `pubDecls` 表复用 §10.11 的导出锚点。
+- `dotResolveAt`：取光标处裸名，先排除 selector 右侧（`obj.doFoo` 不误判），
+  再排除已有本地绑定（短变量/参数/同包声明遮蔽优先）；遍历点导入路径找到唯一
+  目标 pub 声明。两个点导入导出同名符号视为歧义，不跳转；私有符号不可见。
+- `Definition/References/RenameTargetAt` 在点导入调用点走 `dotResolveAt`；
+  在被导入包声明侧用 `dotImportRefsTo` 补上所有点导入方的裸名引用，双向覆盖。
+- **顺带修两个真实 bug**：
+  1. `import . "path"` 在单点形态下 alias 是 `Operator(".")`，旧 parser 只跳过
+     `Ident` alias，导致 `IMPORT_SPEC` 完全丢失；已补 `isOp(j, ".")` 分支。
+  2. `Query.nodeAt` 允许声明节点覆盖整个函数体，光标落在函数体内未解析调用
+     （正是点导入裸名）时会命中外层 `func run` 并跳到 `run`；已限定声明节点
+     只在名字锚点区间参与命中。两个 bug 都加了守门测试。
+
+**验证**：gxcore 10 个（单条/分组点导入定义、私有不可见、类型裸名、调用点
+refs/rename、声明侧 refs/rename、局部遮蔽、歧义、AST IMPORT_SPEC、selector 右侧
+不误判）；桌面 LSP 4 个；PSI 2 个。全量 gox-core 37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `989f142dee0c` → `43bd776b38a3`。
+
+**提交**：gox-core `43bd776`；framework 本提交（依赖升级 + PSI 守门 + 本节文档）。
+
 **剩余 gap**：复杂类型推断（跨函数返回值、接口实现）、GX 方法调用的跨包 receiver
-解析——均需类型图进一步成熟。点导入（`. "mod.com/foo"`）的裸名符号跳转未覆盖
-（gopls import.txt 有此场景，GX 侧需额外识别 dot-import）。
+解析——均需类型图进一步成熟。

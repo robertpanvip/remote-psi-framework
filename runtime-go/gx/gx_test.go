@@ -302,3 +302,42 @@ func TestServiceCrossPackageRename(t *testing.T) {
 		t.Fatalf("跨包 rename 应含 foo.gx 与 app.gx，得到 %+v", edits)
 	}
 }
+
+// TestServiceDotImportDefinition PSI 侧点导入裸名跳转：
+// import . "mod.com/foo" 后 doFoo() 跳到被导入包的 pub 声明。
+func TestServiceDotImportDefinition(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///dot_foo.gx", "file:///dot_app.gx"
+	srcPkg := "package foo\n\npub func doFoo() {}\n"
+	srcApp := "package app\n\nimport . \"mod.com/foo\"\n\nfunc run() {\n    doFoo()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9221, 9321); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9222, 9322); err != nil { t.Fatal(err) }
+	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
+	def, err := svc.DefinitionCrossFile(uriApp, 5, col)
+	if err != nil { t.Fatal(err) }
+	if def == nil || def.URI != uriPkg || def.Name != "doFoo" {
+		t.Fatalf("点导入裸名定义应跳 foo.gx doFoo，得到 %+v", def)
+	}
+}
+
+// TestServiceDotImportRename PSI 侧点导入裸名 rename：声明 + 调用点都改。
+func TestServiceDotImportRename(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///dot_rn_foo.gx", "file:///dot_rn_app.gx"
+	srcPkg := "package foo\n\npub func doFoo() {}\n"
+	srcApp := "package app\n\nimport . \"mod.com/foo\"\n\nfunc run() {\n    doFoo()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9231, 9331); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9232, 9332); err != nil { t.Fatal(err) }
+	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
+	edits, err := svc.RenameCrossFile(uriApp, 5, col, "doWork")
+	if err != nil { t.Fatal(err) }
+	var sawPkg, sawApp bool
+	for _, e := range edits {
+		if e.URI == uriPkg { sawPkg = true }
+		if e.URI == uriApp { sawApp = true }
+		if e.Replacement != "doWork" { t.Fatalf("replacement = %q", e.Replacement) }
+	}
+	if !sawPkg || !sawApp {
+		t.Fatalf("点导入 rename 应含 foo.gx 声明与 app.gx 裸名，得到 %+v", edits)
+	}
+}
