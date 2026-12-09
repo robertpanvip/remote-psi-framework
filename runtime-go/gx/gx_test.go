@@ -341,3 +341,42 @@ func TestServiceDotImportRename(t *testing.T) {
 		t.Fatalf("点导入 rename 应含 foo.gx 声明与 app.gx 裸名，得到 %+v", edits)
 	}
 }
+
+// TestServiceCrossPackageMethodDefinition PSI 侧跨包方法接收者解析：
+// t := makeThing() 的返回类型 f.Thing，t.DoWork() 跳到被导入包 pub 方法。
+func TestServiceCrossPackageMethodDefinition(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///ml_foo.gx", "file:///ml_app.gx"
+	srcPkg := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n"
+	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\nfunc makeThing() f.Thing { return 1 }\n\nfunc run() {\n    t := makeThing()\n    t.DoWork()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9241, 9341); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9242, 9342); err != nil { t.Fatal(err) }
+	col := strings.Index(strings.Split(srcApp, "\n")[8], "DoWork")
+	def, err := svc.DefinitionCrossFile(uriApp, 8, col)
+	if err != nil { t.Fatal(err) }
+	if def == nil || def.URI != uriPkg || def.Name != "DoWork" {
+		t.Fatalf("跨包方法定义应跳 foo.gx DoWork，得到 %+v", def)
+	}
+}
+
+// TestServiceCrossPackageMethodRename PSI 侧跨包方法 rename：声明 + 调用点都改。
+func TestServiceCrossPackageMethodRename(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriPkg, uriApp = "file:///ml_rn_foo.gx", "file:///ml_rn_app.gx"
+	srcPkg := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n"
+	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\nfunc makeThing() f.Thing { return 1 }\n\nfunc run() {\n    t := makeThing()\n    t.DoWork()\n}\n"
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9251, 9351); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9252, 9352); err != nil { t.Fatal(err) }
+	col := strings.Index(strings.Split(srcApp, "\n")[8], "DoWork")
+	edits, err := svc.RenameCrossFile(uriApp, 8, col, "doWork")
+	if err != nil { t.Fatal(err) }
+	var sawPkg, sawApp bool
+	for _, e := range edits {
+		if e.URI == uriPkg { sawPkg = true }
+		if e.URI == uriApp { sawApp = true }
+		if e.Replacement != "doWork" { t.Fatalf("replacement = %q", e.Replacement) }
+	}
+	if !sawPkg || !sawApp {
+		t.Fatalf("跨包方法 rename 应含声明与调用点，得到 %+v", edits)
+	}
+}

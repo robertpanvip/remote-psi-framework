@@ -735,5 +735,38 @@ refs/rename、声明侧 refs/rename、局部遮蔽、歧义、AST IMPORT_SPEC、
 
 **提交**：gox-core `43bd776`；framework 本提交（依赖升级 + PSI 守门 + 本节文档）。
 
-**剩余 gap**：复杂类型推断（跨函数返回值、接口实现）、GX 方法调用的跨包 receiver
-解析——均需类型图进一步成熟。
+§10.11 列出的三项 gap 至此全部关闭；最后两项见 §10.14。
+
+### §10.14 P8：轻量类型图——跨函数返回值与跨包方法 receiver
+
+目标：让 `t := makeThing()`、`var w f.Worker; w.work()` 这类调用拿到正确的
+类型与方法声明，覆盖 gopls 对「跨函数返回值推断」与「接口/方法调用」的期望。
+
+**探查结论（关键依据）**：`compiler.Bindings` 已经在 `bindLHS` / `calledFuncResult`
+里推断了变量类型与函数返回值：短变量 `t := makeThing()` 的 `Binding.Type` 直接是
+返回类型，`var w f.Worker` 直接是 `f.Worker`。缺口只在「类型名 → 方法声明」的边：
+`Bindings.SelAt` 只查 struct 字段作用域，不覆盖跨包方法/接口方法。因此不需要重造
+类型检查器——复用已有类型文本，只补轻量类型图。
+
+**实现（`gxcore.Workspace`，`typelink.go`）**：
+- 建组时对每个 `wsGroup` 扫描联合 AST：`type T` / `interface` / `struct` 建
+  类型表；具名 receiver 方法 `func (t T) M()` 与接口内方法 `M()` 建
+  `接收者类型 → 方法名 → 声明锚点` 映射。名字锚点复用 `NIdentExpr` / 方法节点本身，
+  编辑区间严格等于标识符。
+- `resolveTypeRef` 把绑定类型文本（`Thing`、`*Thing`、`f.Thing`）经 alias 的
+  `BkImport.ImportPath` 映射到目标 package group 的类型；点导入裸名类型也支持。
+- `resolveMethodCall` 从 `recv.Method(` 左侧接收者取 `Binding.Type`，解析到类型
+  后查方法表；跨包方法必须带 `NPubModifier`，私有方法对导入方不可见。
+- `Definition/References/RenameTargetAt/Hover` 对方法调用优先走类型图：本地符号表
+  可能按方法名误解析到同名函数（接口实现场景的真实 bug），类型图按 receiver 精确
+  匹配。声明侧用 `methodCallRefsTo` 收集所有导入方调用点，双向覆盖。
+- **顺带修一个真实 parser bug**：接口内 `pub work()` 的 `pub` 原先被跳过而不挂到
+  `NMethodDecl`，跨包可见性判定永远失败；已挂 `NPubModifier` 并加守门。
+
+**验证**：gxcore 8 个（具名方法跨包定义、跨函数返回值推断、接口方法、私有不可见、
+调用点 refs/rename 覆盖多导入方、声明侧 refs/rename、hover 类型）；桌面 LSP 2 个；
+PSI 2 个。全量 gox-core 37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `43bd776b38a3` → `2e2b0f1dcee6`。
+
+**提交**：gox-core `2e2b0f1`；framework 本提交（依赖升级 + PSI 守门 + 本节文档）。
