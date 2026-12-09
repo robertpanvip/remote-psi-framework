@@ -500,3 +500,28 @@ NIdentExpr 引用节点**，光标在 `*` 上会命中覆盖该偏移的 `_`/外
 不在本轮擅自改编译器语义。
 
 **提交**：gox-core `a634075`。全量 `go test ./...` 绿（32 包，FAIL 0）。
+
+### 10.6 续：documentHighlight 漏改 bug（2026-12-09 晚）
+
+继续补 §10.4 对标 gopls `highlight/*.txt` 时发现 **references 修复时的漏改**：
+§10.3 根因诊断明确写了 `references / documentHighlight` 都走旧类型图，但修复落地
+只改了 `references`（桌面 `actions.go:references` + 浏览器 `navigation.go:ReferencesAt`），
+**`documentHighlight` 一直留在 `navCompile + in.References` 的类型图回投路径**。
+
+**现象**：对标 gopls `highlight.txt`/`references/shadow.txt`，遮蔽局部变量 x 的
+`documentHighlight` 返回**空**（类型图回投无法解析遮蔽局部符号），从引用发起也返回空；
+与已修的 references/definition/hover 的 gxcore 精确边行为漂移。
+
+**修复**：`internal/lsp/actions.go:documentHighlight` 本地符号优先走 gxcore 精确边——
+`Definition` 拿声明锚点标 `write(3)`，`References` 拿精确引用标 `read(2)`（对标 gopls
+`highlight_kind.txt` 的 write/read 语义）；gxcore 未解析的 std/外部符号保留类型图回退。
+守门测试 `document_highlight_marker_test.go`：`TestDesktopMarkerDocumentHighlightShadowing`
+（遮蔽只高亮内层声明+唯一引用，kind 分别 3/2）、`FromReference`（从调用发起含声明+全部
+引用）、`Miss`（关键字处空）。**测试先于修复编写**，实测三个测试在旧实现下 2 红 1 绿，
+修复后 3 绿。
+
+> 说明：gopls 的 highlight 还含控制流符号（for/break/continue/label）与字段复合字面量
+> 的 text/write 细分，属 GX 编译器语义层能力，gxcore 精确边不覆盖，待类型图成熟后补；
+> 本轮聚焦」编辑器符号高亮」主路径（变量/函数/参数/遮蔽），与 references/rename 同源。
+
+**提交**：gox-core `14fbbf2`。全量 `go test ./...` 绿（37 包，FAIL 0）。
