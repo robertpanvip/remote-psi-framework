@@ -938,5 +938,27 @@ typeKey identity 白盒、completion 不串、implementation 跨包定位不串�
 
 **提交**：gox-core `d6d29c4`；framework 本提交。
 
+### §10.19 链式 receiver 补全（Completion 复用类型图）
+
+**背景**：`Completion` 的形态B 原用 `resolveReceiver` 只解析点号左侧紧邻的单个
+标识符，字段链 `b.inner.` 与调用链 `makeThing().` 的接收者类型无法解析 → 补全为空。
+而 `receiverTypeKeyAt`（Definition/Hover 同源）已支持三种形态（简单变量、字段链、
+调用链）。本轮让 Completion 复用它，补齐编辑器补全的最后一种形态。
+
+**实现（`editorapi.go`）**：
+- 形态B 改为先调 `receiverTypeKeyAt(g, dot, seen)` 解析链式接收者；失败再回退
+  `resolveReceiver`（保留「类型名直接解析」能力，如 `Thing.`）。
+- 点号左侧标识符提取不再作为提前返回条件：`makeThing().` 左侧是 `)` 而非标识符，
+  原先 `s >= e → return nil` 会挡在形态B 之前；现 recv 可为空，形态A（包别名）
+  仅在拿到标识符时判断，形态B 链式解析不依赖 recv。
+- 回退 `resolveReceiver` 仅在 `recv != ""` 时执行，避免空标识符 + 负偏移。
+
+**验证**：gxcore 新增 3 个守门测试（`chaincompletion_test.go`：字段链、调用链、
+带前缀 `b.inner.D`），连同既有 5 个 completion 测试共 8 个全过，全量零回归。
+
+**依赖升级**：framework pseudo-version `d6d29c430b60` → `8864f6acf046`。
+
+**提交**：gox-core `8864f6a`；framework 无需改代码（API 签名未变），仅升级依赖。
+
 **剩余缺口**：结构化 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` /
-泛型类型文本；链式 receiver 的 completion（`b.inner.` / `makeThing().` 补全未覆盖）。
+泛型类型文本。
