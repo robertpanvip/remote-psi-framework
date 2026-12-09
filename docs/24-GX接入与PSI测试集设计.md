@@ -985,5 +985,40 @@ implementations 测试全过，全量零回归。
 
 **提交**：gox-core `b540892`；framework 无需改代码，仅升级依赖。
 
-**剩余缺口**：`map[K]V` / `chan T` / 泛型类型文本；结构化 implements 的签名匹配暂按
-文本规范化（未做别名展开与类型等价归一）。
+**后续**：`map[K]V` / `chan T` / 泛型类型文本已于 §10.21 补齐。签名匹配仍按文本
+规范化（未做别名展开与类型等价归一）。
+
+### §10.21 复杂类型文本：map / chan / 泛型实例
+
+**背景**：类型文本链路只识别 `T` / `*T` / `[]T` / `f.T`，对 `map[K]V`、`chan T`、
+`<-chan T` / `chan<- T`、泛型实例 `Box[int]` 全面失灵。复现确认四类缺口：
+- `resolveTypeRefDepth` 对复杂类型文本一律返回 nil → 泛型实例变量 `b f.Box[int]`
+  的 `b.Get()` 跳转、`b.` 补全全部失效；
+- 泛型声明 `type Box[T any] struct` 被判为 alias、字段/方法全丢（`parseType` 未跳过
+  类型参数列表），且 receiver `b Box[T]` 被取「最后 Ident」错认成泛型参数 T；
+- 签名提取把 `chan int` 拼成 `chanint`；
+- 类型标注引用边只取「最后 Ident」，`map[K]V` 只有 V 有节点、泛型 `Box[int]`
+  只有 int 有节点（构造子 Box 无节点）。
+
+**实现**：
+- `coreTypeText(typeText)` 归一复杂类型到可查表的构造子名（`*T`/`[]T`/`[N]T`/`chan T`/
+  `<-chan T`/`chan<- T`→T；`map[K]V`→V；`Box[int]`/`f.Box[int]`→构造子），递归处理嵌套
+  并在 `resolveTypeRefDepth` 入口复用；`matchingBracket` 做嵌套方括号配对。
+- `parseType` 在类型名后跳过类型参数列表 `[..]`（`matchParen`），使泛型 struct/interface
+  照常建 NTypeSpec/字段/方法；`receiverTypeName` 改为跳过 `(` 与变量名后取类型表达式
+  交 `coreTypeText`（Box[T]→Box），不再错取泛型参数 T。
+- `typeTokensText` 规范化签名文本：标识符相邻补空格（`chan int`）、`<-chan` 紧凑、
+  `map[K]V`/`*T`/`Box[int]` 保持紧凑；参数段与返回类型共用。`parseTypeAnnotationRefs`
+  改为对每个有效类型标识符建 NIdentExpr（跳过 map/chan 关键字与后跟 `.` 的包别名），
+  覆盖 map 的 K/V、chan 元素类型、泛型构造子与实参。
+
+**验证**：gxcore 新增 `complextype_test.go`（复杂类型解析白盒、泛型实例方法跳转/补全、
+构造子 goto-def、签名提取、map K/V 与构造子引用边），连同既有签名/implements 测试全过，
+全量 32 包零回归。
+
+**依赖升级**：framework pseudo-version `b540892b1fc8` → `f68ce635796a`。
+
+**提交**：gox-core `f68ce63`；framework 无需改代码（API 签名未变），仅升级依赖。
+
+**剩余缺口**：签名匹配按文本规范化，未做别名展开与类型等价归一（如
+`type A = B` 与 `B` 在 implements 签名层面视为不同文本）。
