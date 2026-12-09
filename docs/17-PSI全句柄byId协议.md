@@ -683,3 +683,31 @@ Build/Publish。`cmd/bench` 分解显示 Parse 占 70k 节点全流程约 70%（
 
 **仍有但不选**：`snapshot.Build` 的 `[]*NodeRecord` 每节点独立堆分配（可改值切片），
 属另一处重构，端到端收益需重测，与本次 Parse 优化正交——记录为下一候选，不混入本轮。
+
+## 26. snapshot.Build 分配优化（2026-12-09）
+
+承接 §25 候选。Build 的产物经 PublishAtomic 落盘被 Kotlin mmap 直读，字节布局不可漂移。
+pprof 显示分配热点：`&NodeRecord{}` 每节点一次 + `EncodeNode` 每节点一次 64B 中间切片。
+
+**改动**（`runtime-go/snapshot/builder.go` + `protocol.go`，字节输出逐字节不变）：
+- `records` 从 `[]*NodeRecord` 改值切片 `[]NodeRecord`：一次连续分配，消除每节点
+  `&NodeRecord{}` 堆分配与指针追逐；父子/兄弟索引建立处 `records[i].Xxx=` 在值切片上
+  同样可直接寻址，语义不变。
+- 新增 `encodeNodeTo(buf, *NodeRecord)` 直接写最终 buf 的节点表区段，消除每节点
+  64B 中间切片与一次 copy；保留 `EncodeNode` 对外 API（内部复用 encodeNodeTo）不改测试。
+
+**正确性守卫**：新增 `TestBuildByteExactGuard` 锁定一个含中文 name/UTF-16 推导/兄弟链
+用例的 Build 输出 SHA256（`183846f6...e31`，len=850）——跨进程读的字节布局契约，
+任何漂移立即失败。原有协议往返/Build-Sanity/ProtocolV2 测试全过。
+
+**基准**（AMD EPYC，`BenchmarkBuild`，1 万函数 / 5 万节点）：
+
+| 指标 | 优化前 | 优化后 | 改善 |
+|---|---|---|---|
+| 时间 | 11.0ms | 9.19ms | 1.20× |
+| 分配量 | 18.0MB | 14.4MB | 1.25× |
+| alloc 次数 | 100849 | 848 | **119×** |
+
+**仍有但不选**：pprof 显示 Build 剩余 CPU 热点是 `idToIndex`/`lastChild` 两个 map
+（`mapaccess2_fast64` 26% + `mapassign_fast64` 21% + hash/evacuate）。把它们改成更紧凑
+结构（数组直索引/预分配桶）是算法层改动，收益更大但需单独评估正确性——记录为下一候选。

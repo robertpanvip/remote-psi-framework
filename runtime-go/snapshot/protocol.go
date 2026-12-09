@@ -136,6 +136,13 @@ type NodeRecord struct {
 
 func EncodeNode(n *NodeRecord) []byte {
 	b := make([]byte, NodeRecordSize)
+	encodeNodeTo(b, n)
+	return b
+}
+
+// encodeNodeTo 把一条 NodeRecord 直接编码进调用方提供的 buffer（长度须 >= NodeRecordSize）。
+// Build 在最终 buf 的节点表区段上直接调用它，省去每节点一次 64B 中间切片分配与 copy。
+func encodeNodeTo(b []byte, n *NodeRecord) {
 	o := 0
 	binary.LittleEndian.PutUint64(b[o:], n.NodeID); o += 8
 	binary.LittleEndian.PutUint32(b[o:], n.TypeID); o += 4
@@ -149,7 +156,6 @@ func EncodeNode(n *NodeRecord) []byte {
 	binary.LittleEndian.PutUint32(b[o:], n.EndByte); o += 4
 	binary.LittleEndian.PutUint32(b[o:], n.NameOffset); o += 4
 	binary.LittleEndian.PutUint32(b[o:], n.NameLength); o += 4
-	return b
 }
 
 func DecodeNode(b []byte) (*NodeRecord, error) {

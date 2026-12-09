@@ -113,31 +113,30 @@ func Build(in *BuilderInput) ([]byte, error) {
 
 	buf := make([]byte, totalSize)
 
-	// 先编码节点表，用于计算父子/兄弟 index
-	records := make([]*NodeRecord, len(nodes))
+	// 先编码节点表，用于计算父子/兄弟 index。
+	// 值切片替代 []*NodeRecord：一次连续分配，消除每节点一次 &NodeRecord{} 堆分配与指针追逐。
+	records := make([]NodeRecord, len(nodes))
 	for i, n := range nodes {
 		startU16, endU16 := n.StartUTF16, n.EndUTF16
 		if !n.ExplicitUTF16 {
 			startU16 = utf16Lookup(int(n.StartByte))
 			endU16 = utf16Lookup(int(n.EndByte))
 		}
-		rec := &NodeRecord{
-			NodeID:      n.NodeID,
-			TypeID:      n.TypeID,
-			Flags:       n.Flags,
-			ParentIndex: InvalidIndex,
-			FirstChildIndex: InvalidIndex,
-			NextSiblingIndex: InvalidIndex,
-			StartUTF16:  startU16,
-			EndUTF16:    endU16,
-			StartByte:   n.StartByte,
-			EndByte:     n.EndByte,
-		}
+		rec := &records[i]
+		rec.NodeID = n.NodeID
+		rec.TypeID = n.TypeID
+		rec.Flags = n.Flags
+		rec.ParentIndex = InvalidIndex
+		rec.FirstChildIndex = InvalidIndex
+		rec.NextSiblingIndex = InvalidIndex
+		rec.StartUTF16 = startU16
+		rec.EndUTF16 = endU16
+		rec.StartByte = n.StartByte
+		rec.EndByte = n.EndByte
 		if n.Name != "" {
 			rec.NameOffset = nameOffset[n.Name]
 			rec.NameLength = uint32(len(n.Name))
 		}
-		records[i] = rec
 	}
 
 	// 建立 parent/firstChild/nextSibling 索引关系
@@ -196,9 +195,10 @@ func Build(in *BuilderInput) ([]byte, error) {
 	}
 	copy(buf[0:HeaderSize], EncodeHeader(h))
 
-	for i, rec := range records {
+	for i := range records {
 		off := nodeTableOffset + uint64(i)*uint64(NodeRecordSize)
-		copy(buf[off:off+uint64(NodeRecordSize)], EncodeNode(rec))
+		// 直接编码进最终 buf 的节点表区段，省去每节点一次 64B 中间切片与 copy。
+		encodeNodeTo(buf[off:off+uint64(NodeRecordSize)], &records[i])
 	}
 	copy(buf[stringTableOffset:], stringPool)
 	copy(buf[sourceTextOffset:], src)
