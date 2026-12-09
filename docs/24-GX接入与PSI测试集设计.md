@@ -419,3 +419,57 @@ JDK25 编出 v69 字节码，Java 21 IDE 加载 framework jar 会抛 `Unsupporte
 - 真实 IDE 冒烟：配 `-Dgx.semantic.server=<gxserver> -Dgx.semantic.out=<dir>` 打开 .gx 验证 hover/跳转/引用（本沙箱无 GUI，无法执行）。
 - 平台层 PSI 测试（ParsingTestCase / inline 标记）在完整 IDEA 测试框架 CI 上补跑。
 - idea-plugin 分支 `feat/p4-framework-bypass` 待合入 `main`（已推送远端，可发 PR）。
+
+---
+
+## 10. LSP 测试集扩充：对标 gopls / Go IDEA 插件（2026-12-09）
+
+用户指出「LSP 测试远远不够」，要求把 gopls 的 LSP 测试用例、Go 语言 IDEA 插件的
+PSI 测试作为参照。本轮拉取两份权威资产并据此补测，**顺带发现并修复一个真实 bug**。
+
+### 10.1 参照物（已拉取到 /tmp，浅克隆仅测试目录）
+
+| 来源 | 仓库路径 | 范式 | 关键场景 |
+|---|---|---|---|
+| gopls marker | `golang/tools` `gopls/internal/test/marker/testdata/{definition,references,rename,hover,highlight}` | txtar + 行内 `//@def("tok",...)` / `refs("tok",...)` / `hover` / `rename(old,new,diff)` / `renameerr` | 15 个 definition 文件、21 个 references、30+ rename、9 highlight；含遮蔽（references/shadow.txt）、nearby 指针（`*T` 的 `*` 跳 T）、负向（光标落非标识符处必须 miss）、rename diff 期望 |
+| Go IDEA 插件 | `go-lang-plugin-org/go-lang-idea-plugin` `tests/com/goide/{rename,psi,type}` | `<caret>` + `/*usage*/` 期望位置 + rename before/after 三元组 | GoRenameTest（匿名字段/别名/导入限定符/label）、GoFindUsageTest（findUsages 位置集合）、GoTypeResolveTest（type switch/range/slice 推断） |
+
+### 10.2 GX 版 marker 测试集（落地为 Go 表驱动，ground truth 在 gxcore）
+
+新增三个 `marker_test.go`，复用同一批场景：
+
+| 文件 | 层 | 覆盖 |
+|---|---|---|
+| `gox-core/pkg/gxcore/marker_test.go` | ground truth（位置→语义门面） | def/hover/refs/miss marker harness；遮蔽（内层+两层嵌套）、参数、方法、enum 成员、声明锚点、多处调用、UTF-8 字节列、references 遮蔽隔离 |
+| `gox-core/pkg/goxlsp/marker_test.go` | 浏览器 LSP 消费层 | definition 遮蔽/参数、hover 遮蔽、miss、references 遮蔽隔离 + 声明反查 |
+| `gox-core/internal/lsp/marker_test.go` | 桌面 LSP 消费层 | definition/hover 对标 + references 遮蔽隔离 |
+
+harness 解析行内 `//@def(tok,wantLine,wantCol[,nth])` / `hover` / `refs` / `miss` 标记，
+按 UTF-8 字节列定位光标，逐条断言——与 gopls marker 的「标记即期望」思路一致。
+
+### 10.3 发现并修复的真实 bug：references 未按词法作用域隔离
+
+**现象**：对标 gopls `references/shadow.txt`，遮蔽局部符号的引用查询在两套 LSP 上
+行为错误——桌面 LSP 返回**空**，与 gxcore 精确边（应命中内层唯一引用）漂移。
+
+**根因**：P3 只把 definition/hover 改走 gxcore 精确语义边；`references` /
+`documentHighlight`（桌面 `actions.go`）与 `goxlsp.ReferencesAt`（浏览器 `navigation.go`）
+仍走旧类型图 `typecheck.Importer.References`，是「按类型图坐标回投」路径，遮蔽局部
+变量在该路径下无引用结果。
+
+**修复**（与 P3 definition/hover 同源策略）：
+- 本地符号：`gxcore.Query.References(line,byteCol)` 走精确 def→refs 边（词法作用域隔离）；
+  `includeDeclaration` 时用 `Definition` 结果补声明位置。
+- std/外部符号：保留类型图回退（`TestReferencesDesktop` 的 fmt.Sprintf 跨包场景仍绿）。
+- 桌面 `internal/lsp/actions.go:references` + 浏览器 `pkg/goxlsp/navigation.go:ReferencesAt`。
+
+**验证**：新增 `TestDesktopMarkerReferences` / `TestLspMarkerReferencesShadowing` 守门；
+遮蔽局部 x 的引用精确落在内层唯一引用行，不再混入包级/更内层同名符号。
+gox-core 全量 `go test ./...` 绿（FAIL 0）。
+
+### 10.4 仍可继续扩充（对齐 gopls 完整度）
+
+- rename 负向测试（`renameerr`：重命名 `_` / builtin / 同名）尚未在 LSP 层落地。
+- nearby 指针查询（`*T` 的 `*` 跳 T）、type switch/range/slice 类型推断属类型图层能力，
+  gxcore 精确边不覆盖，需 GX 编译器类型信息成熟后补。
+- 跨文件/跨包 references（gopls crosspackage.txt）依赖 GX 多文件语义索引，后续补。
