@@ -2,10 +2,66 @@ package snapshot
 
 import (
 	"fmt"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"unicode/utf16"
 )
+
+// idIndex 是 nodeId -> 紧凑下标的开放寻址哈希表，键为稀疏 uint64（FNV/路径哈希），
+// 无法按值做数组直索引。相比 map[uint64]uint64：桶数组一次预分配（负载因子 <= 0.5，
+// 探测链短），无 bucket 链指针追逐、无 evacuate 搬迁、无 hash 的 interface 派发。
+// used 独立标记空槽，避免用 key 值（可能为 0 或 MaxUint64）做哨兵。
+type idIndex struct {
+	keys  []uint64
+	vals  []uint64
+	used  []bool
+	mask  uint64 // cap-1
+	shift uint64 // 64 - log2(cap)，取乘法高位作初始桶
+}
+
+const goldenUint64 = uint64(0x9E3779B97F4A7C15)
+
+func newIDIndex(n int) *idIndex {
+	cap := uint64(1)
+	for cap < uint64(n)*2 { // 负载因子 <= 0.5，线性探测平均 < 1.5 次
+		cap <<= 1
+	}
+	return &idIndex{
+		keys:  make([]uint64, cap),
+		vals:  make([]uint64, cap),
+		used:  make([]bool, cap),
+		mask:  cap - 1,
+		shift: 64 - uint64(bits.TrailingZeros64(cap)),
+	}
+}
+
+// put 插入 key->val；key 已存在时返回 false。
+func (t *idIndex) put(key, val uint64) bool {
+	i := (key * goldenUint64) >> t.shift
+	for t.used[i] {
+		if t.keys[i] == key {
+			return false
+		}
+		i = (i + 1) & t.mask
+	}
+	t.used[i] = true
+	t.keys[i] = key
+	t.vals[i] = val
+	return true
+}
+
+// get 查 key 对应的 val；不存在时 ok=false。
+func (t *idIndex) get(key uint64) (uint64, bool) {
+	i := (key * goldenUint64) >> t.shift
+	for t.used[i] {
+		if t.keys[i] == key {
+			return t.vals[i], true
+		}
+		i = (i + 1) & t.mask
+	}
+	return 0, false
+}
 
 // LogicalNode 是构建阶段的逻辑节点。nodeId 由上游（稳定 ID 分配器）产生，
 // 与它在数组中的位置无关；这正是节点身份稳定的基础。
@@ -55,13 +111,12 @@ func Build(in *BuilderInput) ([]byte, error) {
 		return nil, fmt.Errorf("empty node table")
 	}
 
-	// nodeId -> index（紧凑数组下标）
-	idToIndex := make(map[uint64]uint64, len(nodes))
+	// nodeId -> index（紧凑数组下标）。稀疏 uint64 键用预分配桶的开放寻址表。
+	idToIndex := newIDIndex(len(nodes))
 	for i, n := range nodes {
-		if _, dup := idToIndex[n.NodeID]; dup {
+		if !idToIndex.put(n.NodeID, uint64(i)) {
 			return nil, fmt.Errorf("duplicate nodeId %d", n.NodeID)
 		}
-		idToIndex[n.NodeID] = uint64(i)
 	}
 
 	// 构造 string table（按首次出现顺序去重）
@@ -139,8 +194,11 @@ func Build(in *BuilderInput) ([]byte, error) {
 		}
 	}
 
-	// 建立 parent/firstChild/nextSibling 索引关系
-	lastChild := make(map[uint64]uint64) // parentIndex -> 上一个子节点 index
+	// 建立 parent/firstChild/nextSibling 索引关系。
+	// lastChild 原为 map[parentIndex]uint64：parentIndex 是 [0,len(nodes)) 的紧凑下标，
+	// 既不需要 hash 也不需要 evacuate——直接按 parentIndex 索引数组即可 O(1)。
+	// 槽内存 idx+1，0 表示"该父尚无子节点"，避免与合法 index 0 冲突。
+	lastChild := make([]uint64, len(nodes))
 	rootIndex := uint64(0)
 	for i, n := range nodes {
 		idx := uint64(i)
@@ -150,17 +208,17 @@ func Build(in *BuilderInput) ([]byte, error) {
 		if n.ParentID == 0 {
 			continue
 		}
-		pIdx, ok := idToIndex[n.ParentID]
+		pIdx, ok := idToIndex.get(n.ParentID)
 		if !ok {
 			return nil, fmt.Errorf("node %d has unknown parent %d", n.NodeID, n.ParentID)
 		}
 		records[i].ParentIndex = pIdx
-		if prev, has := lastChild[pIdx]; has {
-			records[prev].NextSiblingIndex = idx
+		if slot := lastChild[pIdx]; slot != 0 {
+			records[slot-1].NextSiblingIndex = idx
 		} else {
 			records[pIdx].FirstChildIndex = idx
 		}
-		lastChild[pIdx] = idx
+		lastChild[pIdx] = idx + 1
 	}
 
 	langID := in.LanguageID

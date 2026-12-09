@@ -728,3 +728,40 @@ pprof 显示分配热点：`&NodeRecord{}` 每节点一次 + `EncodeNode` 每节
 - 范围 = 结构层，与 §18/§19 一致；语义（schema 跳转）不在本轮。
 
 **至此四门移植语言（tsgo / simplelang / toml / json）接入**本地对象树链路。
+
+### §28 Build 的 uint64-map 热点消除（idToIndex / lastChild）
+
+§26 记录的下一候选：pprof 显示 `snapshot.Build` 剩余 CPU 集中在两个 map
+（`mapaccess2_fast64` 30% + `mapassign_fast64` 5% + `memhash64`/`aeshashbody` 6% +
+`evacuate_fast64` 3%，合占 ~48%）。本轮按 key 性质分别消除：
+
+- **`lastChild`（key=parentIndex，紧凑下标 `[0,len(nodes))`）**：改 `[]uint64` 数组直索引，
+  槽内存 `idx+1`（0 表示空，避开 index 0 哨兵冲突）。零 hash、零 evacuate。
+- **`idToIndex`（key=稀疏 uint64 NodeID，FNV/路径哈希，无法直索引）**：改预分配桶的开放寻址
+  表 `idIndex`（`builder.go`）：容量取 `>=2n` 的 2 的幂（负载因子 ≤0.5，探测链短），
+  Fibonacci hashing（`key*golden >> shift`）一次乘法定位，独立 `used []bool` 标记空槽
+  （不用 key 值做哨兵，兼容 key=0 与 MaxUint64）。消除 bucket 链指针追逐、evacuate、
+  hash 的 interface 派发。
+
+**逐字节守卫**：`TestBuildByteExactGuard`（SHA256）通过——两个 map 的改造不改变输出字节。
+
+**补边界测试**（原 Go map 隐式保证、自定义结构需显式验证）：`snapshot/idindex_test.go`
+新增 4 测试：`TestIDIndexEdgeKeys`（key=0/MaxUint64/重复拒绝/不存在查询）、
+`TestIDIndexSparseStress`（4096 个真实 FNV 稀疏 ID put/get）、
+`TestBuildSparseNodeIDs`（端到端稀疏大 ID 建树，解码校验父子/兄弟链）、
+`TestBuildRejectsDuplicateAndUnknownParent`（保留原错误契约）。
+
+**实测收益**（AMD EPYC，BenchmarkBuild，5 万节点）：
+
+| 指标 | §26 后基线 | 本轮后 | 改善 |
+|---|---|---|---|
+| funcs=10000 | 8.89ms / 14.4MB / 856 alloc | **3.76ms / 11.9MB / 176 alloc** | **2.36×**，alloc **4.9×** |
+| funcs=1000 | 1.05ms | 0.371ms | 2.82× |
+| 端到端 70k 节点 build | ~19ms | 10.4ms | ~1.8× |
+
+pprof 复查：`mapaccess2_fast64` / `mapassign_fast64` / `evacuate_fast64` 全部消失；
+剩余 map 开销是 `nameOffset map[string]uint32`（string table 去重，`faststr`，不在本轮范围）。
+
+全模块 `go test ./...` 绿、`go vet` 干净。**下一候选**：`nameOffset` 的 string map 与
+`u16At` 全表清零（`memclrNoHeapPointers` 16%）——前者需权衡去重语义，后者是 O(源码字节)
+必需表，均待单独评估。
