@@ -303,3 +303,35 @@ GX 语法来自 `gox-core/docs/language-spec.md` 与 README，用例逐条对标
 
 - **P3**：gox-lsp 改调 gxcore 统一核心，删两套符号表近似（§4）。
 - **P4**：idea-plugin 依赖 framework，`.gx` 走 byId PSI + 语义 RPC；移除假 PSI 与按名扫描；落 §3 测试集（ParsingTestCase / resolve / usages / rename / doc）。需先解决 idea-plugin 工作副本（当前 clone 被 502 挡，靠 API 逐文件读）。
+
+---
+
+## 8. 实施记录：P3 完成（2026-12-09）
+
+### 8.1 落地结果（gox-core 仓）
+
+P3 把两套 gox-lsp 的**本地定义/悬停语义**改调 gxcore 统一核心，消除 `SymbolMap.At()`
+「按名字取首个」的近似（无法处理遮蔽/同名）。新增位置查询门面，消费者同源：
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 新增位置查询门面 | `pkg/gxcore/query.go` | `NewQuery(src)` 建 AST+Semantics；`Definition/Hover/References(line,byteCol)` 把 LSP 坐标落到 NodeID，经 `Semantics` 精确边回答；`resolveDefID` 声明锚点上溯父声明；未解析引用返回 nil 供类型图兜底 |
+| 位置取展示文本 | `internal/lsp/symbolmap.go`、`pkg/goxlsp/symbolmap.go` | 新增 `DeclAt(line,col)`：gxcore 定位到声明后按位置取富 Detail/Doc，不再用 `At()` 按名近似 |
+| goxlsp 接入 | `pkg/goxlsp/session.go` | `Session.gxq` 随 SetSource 重建；`DefinitionAt`/`HoverAt` 本地符号优先 gxcore，std/外部回退符号表 + 类型图；抽出 `hoverMarkdown` |
+| 桌面 LSP 接入 | `internal/lsp/server.go` | `document.GX` 惰性构建；`definition()`/`hover()` 在 std typed 路径后走 gxcore，再回退符号表 |
+| 对拍迁移 | `pkg/goxlsp/gxcore_parity_test.go` | 因 goxlsp→gxcore 依赖，对拍测试从 gxcore 包移到 goxlsp 包（`gxcore` 内测包不能反向 import 造成环）|
+
+### 8.2 验证
+
+- 新增 `pkg/gxcore/query_test.go` 5 项：**遮蔽用例**（局部 `x :=` 应胜过包级 `var x`，旧符号表按名首个会跳错）、定义/悬停/反向引用/越界。
+- 新增 `internal/lsp/p3_gxcore_test.go` 2 项桌面集成：遮蔽跳转、同名调用点跳转。
+- **gox-core 全量 `go test ./...` 绿**（含 internal/lsp、compiler、typecheck、runtime）；`spec_capabilities`/`e2e` 行为不变。
+- 未改补全/大纲/rename 的词法逻辑（它们不是「按名字解析」的语义导航，保留富展示文本）；精确边仍是唯一 resolve 权威。
+
+### 8.3 提交
+
+- gox-core：`P3` 提交（本轮），待推 `origin/main`。
+
+### 8.4 仍待办（P4）
+
+- **P4**：idea-plugin 依赖 framework，`.gx` 走 byId PSI + 语义 RPC；移除假 PSI 与按名扫描；落 §3 测试集。idea-plugin 工作副本已通过 codeload tarball 取得（`/workspace/idea-plugin`），无 `.git`（tarball），需 `git init` 后接 framework。
