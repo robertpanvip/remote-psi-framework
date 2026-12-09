@@ -632,10 +632,34 @@ framework 26 包绿。
 
 **依赖升级**：framework pseudo-version `dfad8988e3d5` → `952522bf99dc`。
 
-**提交**：gox-core `952522b`；framework 本提交。
+**提交**：gox-core `952522b`；framework `c78f966`（依赖升级 + PSI 跨文件 API +
+gxserver 3 个 XFILE op + 本节文档）。
 
-**剩余 gap**：控制流符号高亮（for/break/continue/label）、复杂类型推断。控制流探查
-结论：GX parser 目前只给 `for` 建 `NForStmt`（body 未纳入，end 异常），`break`/
-`continue` 仅建成无名 `NExpr`、无引用边——需 parser 新建控制流节点 + 语义层建关联边，
-属独立工程。跨包**符号跳转**（import 别的包里的符号）本次未覆盖：本实现仅支持同包
-多文件；跨包依赖类型图的 import/index 能力，留待 GX 包索引成熟。
+### §10.10 控制流符号高亮（对标 gopls highlight.txt）
+
+**探查发现一个真实 parser bug**：`parseFor` 用 `matchBraceFrom` 找 body 的 `{`，
+但 for header 里的分号（`for i:=0; i<10; i++`）被 `matchBraceFrom` 当语句边界提前返回，
+导致**所有 for 循环体都没被解析**——body 内的 break/continue 落到外层 BLOCK，
+NForStmt 的 end 异常。这是比高亮更基础的 AST 缺陷。
+
+**修复与建边**：
+- `parseFor` 改用 `matchForBrace`（跳过 header 分号、只在同一行找 `{`），body 正确纳入；
+- 为 `for` 关键字建命名锚点 `NIdentExpr "for"`，为 `break`/`continue` 在
+  `parseStatement` 建命名锚点（它们是关键字 `isKeyword=true`，不会被当变量引用）；
+- 语义层新增 `ControlFlowLinks map[NodeID][]NodeID`：沿 parent 链把每个 for/break/
+  continue 锚点归到**最近的 NForStmt**，同组互相链接、按源码序稳定化。这样内层
+  break 只关联内层 for，不串外层（对标 gopls `highlightall(forDecl, brk, cont)`）。
+- `Query.ControlFlowRange(line,col)` 返回光标处控制流符号所在循环的全部控制流区间；
+  `documentHighlight` 在符号路径之前判定，命中则返回 kind=1（text）高亮。
+
+**验证**：gxcore 3 个（单层 for/break/continue 三者互高亮、嵌套循环隔离、普通变量
+不误命中）；桌面 LSP 2 个（break 触发 3 处 kind=1 高亮、内层 continue 不牵连外层
+break）。全量 gox-core 37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `952522bf99dc` → `357789865640`。
+
+**提交**：gox-core `3577898`；framework 本提交（仅依赖升级 + 本节文档）。
+
+**剩余 gap**：跨包**符号跳转**（import 别的包里的符号）本次未覆盖——本实现仅支持
+同包多文件；跨包依赖类型图的 import/index 能力，留待 GX 包索引成熟。复杂类型推断
+（跨函数返回值、接口实现）亦需类型图进一步成熟。
