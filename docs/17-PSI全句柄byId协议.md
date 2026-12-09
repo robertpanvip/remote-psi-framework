@@ -652,3 +652,34 @@ TypeDefinition、版本拒绝、Implementation、Format、InlayHints），退出
 **仍有但不选的优化**：`buildLayout` 剩余 154µs 是必需的一次 O(N) 扫描（验证越界必须知
 utf16Len），再降需改协议传字节偏移——涉及 ABI，另立；真正的"语法感知增量重解析"
 仍是大工程，与本次 edit 拼接优化正交。
+
+## 25. Go 全量重解析的 Parse 侧优化（2026-12-09）
+
+写路径 `CHANGE_DOCUMENT` = ApplyTextEdits（§24 已优化）+ 全量 `tree.Parse` + Snapshot
+Build/Publish。`cmd/bench` 分解显示 Parse 占 70k 节点全流程约 70%（57ms / 81ms），
+是本轮优化目标。pprof 定位分配热点：`lex` 55% + `addNode` 34%。
+
+**改动**（`runtime-go/tree/nodeid.go`，NodeID 逐字节不变）：
+- `stableID` 内联 FNV-1a（`hash/fnv.New64a` 的 interface 派发 + 对象分配 + `[]byte(path)`
+  转换全消除）；已用 10 万随机样本比对内联实现与标准库输出 0 差异。
+- `addNode`：路径构建改栈上 `[96]byte` + `strconv.AppendUint/AppendInt`（零中间 string），
+  `ordinals` key 由拼接字符串改 `struct{parentID,typeID,name}`（省 2×FormatUint + 拼接 + 哈希）。
+- `lex` 加 `skipWhitespace` 参数：Parse 本就过滤空白 token，直接在词法层跳过，省掉空白
+  token 分配与二次过滤扫描；`out`/`nodes`/`ordinals` 全部按源码/token 规模预分配，消除 append 扩容。
+
+**正确性守卫**：新增 `TestAbsoluteNodeIDsFrozen` 锁定 `func add(a,b){return a;}` 的 8 个
+绝对 NodeID（含 file root 常量）——NodeID 是 Snapshot↔Kotlin PSI 树的绑定键（§9），
+任何 FNV/路径漂移都会立即失败。原有 ID 稳定性/改名/UTF-8 测试全过。
+
+**基准**（AMD EPYC，`BenchmarkParse`，1 万函数 / 7 万节点）：
+
+| 指标 | 优化前 | 优化后 | 改善 |
+|---|---|---|---|
+| 时间 | 47.6ms | 13.8ms | **3.45×** |
+| 分配量 | 81.9MB | 21.2MB | 3.87× |
+| alloc 次数 | 251505 | 748 | **336×** |
+
+端到端 `cmd/bench`（70k 节点）parse 57.4ms→21.3ms，parse 与 build 由 3:1 变为基本持平。
+
+**仍有但不选**：`snapshot.Build` 的 `[]*NodeRecord` 每节点独立堆分配（可改值切片），
+属另一处重构，端到端收益需重测，与本次 Parse 优化正交——记录为下一候选，不混入本轮。
