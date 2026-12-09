@@ -175,3 +175,29 @@ func B(name string) string { return name }
 		t.Errorf("two refs should bind to two distinct params, got %d targets", len(seenTargets))
 	}
 }
+
+// TestServiceDefinitionNearbyStar 对标 gopls definition/nearby.txt：PSI 侧经
+// gx.Service.Definition 走 gxcore.Query，光标落在 `*T` 的 '*' 上也应解析到 type T。
+// 这是"核心写在 gox-core、既服务 LSP 也服务 PSI"架构的端到端守门。
+func TestServiceDefinitionNearbyStar(t *testing.T) {
+	src := "package main\n\ntype T int\n\nvar _ *T\n"
+	svc := NewService(t.TempDir())
+	const uri = "file:///psi_nearby.gx"
+	if _, err := svc.OpenDocument(uri, src, 1, 9001, 9101); err != nil {
+		t.Fatal(err)
+	}
+	def, err := svc.Definition(uri, 4, 6) // 光标在 '*'
+	if err != nil {
+		t.Fatal(err)
+	}
+	if def == nil {
+		t.Fatal("Definition('*') 返回 nil，期望跳到 type T")
+	}
+	if def.Name != "T" {
+		t.Fatalf("definition name = %q, want T", def.Name)
+	}
+	// type T 声明：第 2 行 "type T int"，T 在字节列 5 → UTF-16 偏移 = 14+5 = 19。
+	if def.StartUtf16 != 19 {
+		t.Fatalf("definition startUtf16 = %d, want 19（type T 声明锚点）", def.StartUtf16)
+	}
+}

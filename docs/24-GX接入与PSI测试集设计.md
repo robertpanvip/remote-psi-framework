@@ -561,3 +561,38 @@ BuiltinNil/NonIdentifier` + 反向 `ShadowedBuiltinAllowed`。测试先于修复
 
 **§10.4 待办至此全部落地**。剩余 gap 均属编译器/类型图层能力，需 GX 语义成熟后补：
 nearby `*T`、跨文件/跨包 references、控制流符号高亮、复杂类型推断。
+
+### 10.8 推进编辑器类型信息：激活 nearby `*T`（2026-12-09 深夜）
+
+用户要求推进编辑器类型信息、激活 skip 的 nearby 测试。本轮从编译器层补齐，**不动
+编译器语义**——探查证实 `compiler.Bind` 已为 `type T` 建 `BkType` 绑定且 `ResolveAt`
+能在类型位置解析（含 `*` 偏移），缺口全在 gxcore parser 未建节点。
+
+**两层 parser 缺口**（TDD：先去 skip 实测红——光标在 `*` 命中 `_` 声明）：
+1. `parseSimpleDecl` 对 `var _ *T` 的类型标注 `*T` 完全未建节点 → 新增
+   `parseTypeAnnotationRefs`，为类型名建 NIdentExpr 引用节点（支持 `T`/`*T`/`[]T`/
+   `pkg.T`/`map[K]V` 形态，取最后一个标识符为类型名）。
+2. `parseType` 的 struct/interface 与简单别名分支都没建类型名锚点 → `declByOffset`
+   建不起来，**导致所有 `type T` 的引用跳转都失效**（比 nearby 更广）；补建类型名
+   NIdentExpr 锚点后一并修复。
+
+**编辑范围与跳转范围分离**（对标 gopls：跳转用语义对象、编辑用 token 位置）：
+- 初版让类型引用节点范围含 `*` 以支持 nearby，但实测 LSP rename `var b *T` 会把
+  `*T` 整段替换成 `Foo`（丢失指针语义）——真实 bug。
+- 修正：节点范围**精确覆盖类型名 T**（rename/references 编辑精确），nearby 跳转由
+  `Query.nodeAt` 的 `typeRefAfterStar` 邻近查找单独处理——仅当光标正落在 `*` 且其
+  后紧跟父为声明节点的 NIdentExpr 时返回类型名（乘法/解引用父节点非声明，不误伤）。
+
+**守门测试**：gxcore `TestGxMarkerNearbyStar`（激活，原 skip）+ `TestGxMarkerTypeAnnotationRefs`
+（简单/指针`*`/指针`T`/切片/包限定）；桌面 LSP `TestDesktopDefinitionNearbyStar` +
+`TestDesktopRenameTypeAnnotationPrecise`（编辑 range 精确 [7,8) 不含 `*`）；PSI 侧
+framework `TestServiceDefinitionNearbyStar`（gx.Service.Definition 端到端）。
+`TestNodeIDStable`/`TestNodeIDUnaffectedByOtherInsertion` 确认 nodeId 稳定。
+
+**依赖升级**：framework `runtime-go/go.mod` pseudo-version 升级
+`a3223e5` → `dfad8988e3d5`，使 PSI/gxserver 吃到新 parser。
+
+**提交**：gox-core `dfad898`（全量 37 包绿）；framework 待提交（全量 26 包绿）。
+
+**剩余 gap**：跨文件/跨包 references、控制流符号高亮、复杂类型推断——均需 GX 多文件
+语义索引 / 类型图进一步成熟，非 parser 层可解。
