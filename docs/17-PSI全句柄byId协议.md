@@ -765,3 +765,24 @@ pprof 复查：`mapaccess2_fast64` / `mapassign_fast64` / `evacuate_fast64` 全�
 全模块 `go test ./...` 绿、`go vet` 干净。**下一候选**：`nameOffset` 的 string map 与
 `u16At` 全表清零（`memclrNoHeapPointers` 16%）——前者需权衡去重语义，后者是 O(源码字节)
 必需表，均待单独评估。
+
+### §29 第一门「结构 + 语义」完整语言：Simple Language
+
+用户诉求：移植一门能**跳转 / 引用 / 高亮**的语言。三者本质是引用解析（定义/引用/精确边）。
+选 **Simple Language**（languageId=3）：它是唯一有官方语义 ground truth 的候选
+（`SemanticEcosystemTest` 6 测试覆盖 resolve/goto/findUsages/rename/annotator/folding；
+`SemanticUtil.resolveValue` 规则明确），而 TOML/JSON 无引用语义、tsgo 属 inproc 另轨。
+
+- Go 侧新增 `runtime-go/simplelang/semantic.go`：`BuildSymbols` 复用 `ToLogicalNodes` 的
+  nodeId（与 Snapshot 同源），按官方语义「VALUE → 同文件同名 KEY 的 PROPERTY」在
+  **Build 期物化精确边**（运行时零按名匹配），返回标准 `*semantic.Table`。
+- `semantic/symbol.go` 新增公开构造 `NewTable(...)` 供外部语言注入符号；toy 的 `Build`
+  路径零改动。
+- **对拍**：`simplelang/semantic_test.go` 6 测试复刻 `SemanticEcosystemTest` 全部断言
+  （bar→bar、foo→foo、qux→null、findUsages、rename、semanticTokens、nodeId 同源）全过；
+  `semantic/simplelang_semantic_bridge_test.go` 经真实 `ByIdClient` 验证跳转/引用**零 IPC**。
+- 三件套消费：跳转/引用走本地短路语义 op；高亮走既有 `semanticserver` 的
+  `Table.SemanticTokens()` RPC（role 2/3 对齐 annotator）。生产跨进程代码未新增，
+  IDE 侧 simplelang 原生 PSI 的 `PsiReferenceContributor` 路径不变。
+
+详见 docs/23。至此 simplelang 从「结构层 parity」升级为「结构 + 语义」完整移植。

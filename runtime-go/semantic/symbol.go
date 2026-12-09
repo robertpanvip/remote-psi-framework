@@ -75,6 +75,30 @@ type Table struct {
 	defToRefs       map[uint64][]uint64 // 定义 → 引用列表（精确）
 }
 
+// NewTable 从外部语言已物化的符号与精确边构造符号表。
+// 供非 toy 语言（如 simplelang）注入自己的符号集：nodeId 必须与其 Snapshot 的
+// NodeRecord.NodeID 一致，edges 必须是 Build 期物化的精确边（非运行时按名字匹配）。
+// byID 索引在此一次性建立，Resolve/FindUsages/Rename/SemanticTokens 全部复用同一查询逻辑。
+func NewTable(snapshotID, documentVersion uint64, symbols []Symbol, refToDef map[uint64]uint64, defToRefs map[uint64][]uint64) *Table {
+	t := &Table{
+		snapshotID: snapshotID, documentVersion: documentVersion,
+		symbols:   append([]Symbol(nil), symbols...),
+		byID:      make(map[uint64]int, len(symbols)),
+		refToDef:  make(map[uint64]uint64, len(refToDef)),
+		defToRefs: make(map[uint64][]uint64, len(defToRefs)),
+	}
+	for i, s := range t.symbols {
+		t.byID[s.NodeID] = i
+	}
+	for k, v := range refToDef {
+		t.refToDef[k] = v
+	}
+	for k, v := range defToRefs {
+		t.defToRefs[k] = append([]uint64(nil), v...)
+	}
+	return t
+}
+
 // Build 从解析结果与源码构建符号表。
 //
 // 两遍：
