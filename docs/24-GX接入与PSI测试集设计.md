@@ -960,5 +960,30 @@ typeKey identity 白盒、completion 不串、implementation 跨包定位不串�
 
 **提交**：gox-core `8864f6a`；framework 无需改代码（API 签名未变），仅升级依赖。
 
-**剩余缺口**：结构化 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` /
-泛型类型文本。
+### §10.20 结构化 implements（按签名精确匹配）
+
+**背景**：`Implementations` 原用「接口方法名集合 ⊆ 候选类型方法名集合」判定，
+同名但签名不同的方法（如接口 `work(int)` vs 类型 `work()`）被误判为实现。
+本轮升级为结构化签名匹配。
+
+**实现**：
+- `methodInfo` 新增 `sig` 字段。`methodSignature(src, start, end, name)` 从方法声明
+  token 流提取规范化签名 `(类型,类型)->结果`：定位方法名后的参数括号（跳过 receiver
+  括号），按顶层逗号分段，去掉参数名只留类型，返回类型取 `)` 后到 `{` 前的类型 token。
+  接口方法与具名方法共用同一逻辑，故可直接比较。
+- `paramTypesFromSegs` 处理 Go/GX 共享类型 `x, y int`（x 继承 y 的 int），
+  `isPlainParamName` 区分内置类型名与待共享的参数名；支持 `pkg.Type`、`*T`、`[]T`、
+  自定义类型。
+- `methodsSatisfy`：接口每个方法在候选类型上须同名存在，且双方 sig 都非空时须相等；
+  任一方 sig 为空退化到名字匹配（兼容特殊语法，零回归）。
+
+**验证**：gxcore 新增 `implsig_test.go`（签名不同不误判、参数名不同但类型相同能匹配、
+共享类型写法、签名提取白盒含 `[]int`/`*T`/`pkg.Type`/自定义类型），连同既有
+implementations 测试全过，全量零回归。
+
+**依赖升级**：framework pseudo-version `8864f6acf046` → `b540892b1fc8`。
+
+**提交**：gox-core `b540892`；framework 无需改代码，仅升级依赖。
+
+**剩余缺口**：`map[K]V` / `chan T` / 泛型类型文本；结构化 implements 的签名匹配暂按
+文本规范化（未做别名展开与类型等价归一）。
