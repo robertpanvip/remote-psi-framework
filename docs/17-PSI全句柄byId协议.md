@@ -448,3 +448,29 @@ children/sibling/type/range），全面铺开（接入 `ByIdClient` 本地短路
 **测试**（`project_precise_test.go`，只增不改）：本地精确边优先于跨文档同名 /
 FindUsages 排除已绑定他处的同名引用 / 未解析引用仍按名兜底（保护原有跨文档能力）/
 parser parity 防线。全量 Go 测试 + vet 全绿。
+
+## 18. 两个移植语言接入本地对象树链路（2026-12-09）
+
+用户："先接入你移植的2个语言吧。"——把 Go 移植的 **Simple Language** 与 **tsgo token 树**
+也接入前面建好的「Snapshot → LocalTreeView 对象树 → 结构 op 零 IPC」链路。
+
+**分层**（保持依赖干净，语言包不反向依赖 semantic）：
+- 每个语言包导出纯函数 `BuildSnapshotBytes(src, sid, did, ver) → Snapshot 字节`：
+  - `simplelang/snapshot.go`（新）：把 Go 移植版 PSI 树前序扁平化 + **结构路径 FNV-1a 稳定
+    nodeId** + ElementType→语言内 typeId 映射 + UTF-16 区间（ExplicitUTF16 直传）。languageId=3。
+  - `tsgo/snapshot_view.go`（新）：复用现有 `ParseTokens → tsToLogical → toSnapshotNodes →
+    snapshot.Build`，纯内存编码，不碰 `OpenDocument` 的落盘/LSP 行为。languageId=2。
+- semantic 层只吃 Snapshot 字节：`NewLocalTreeView(data)` 建对象树，结构 op 自动本地短路。
+- **不动 parser.go / lexer.go / service.go 任何现有行为**——IDEA parity、tsgo 端到端测试零回归。
+
+**接入范围 = 结构层**（用户确认）：nodeId / typeId / 父子兄弟 / UTF-16 区间 / name。
+语义（resolve/references）本轮不接：tsgo 真实语义仍走 LSP，simplelang 属性引用留待后续。
+符号表（§15-17）仍是玩具语言专用，未绑定即自动回退跨进程——机制不变。
+
+**测试**（`language_bridge_test.go`，外部测试包，只增不改）：
+- `TestLanguageSnapshotBuildsLocalTreeView`：两语言能建对象树，指针遍历覆盖全部节点，
+  每个节点沿 parent 链回到根。
+- `TestLanguageNodeIDStable`：同源码跨 snapshotId 重解析，nodeId/typeId/区间不变。
+- `TestLanguageStructOpsLocalShortcut`：过 `ByIdClient.Call` 的 getParent/getChildren/
+  elementType 走本地短路（不起 server，超时即判失败），结果与对象树直读一致。
+- 全量 Go 测试 + vet 全绿；docs/03 补 languageId=3 分配。
