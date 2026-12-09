@@ -66,6 +66,7 @@ type TextEditOut struct {
 type docState struct {
 	uri          string
 	text         string
+	importPath   string // 文档所属包完整 import 路径（IDE 可选提供，区分同名包）
 	version      uint64
 	snapshotID   uint64
 	documentID   uint64
@@ -97,7 +98,8 @@ func NewService(outDir string) *Service {
 }
 
 // OpenDocument 解析源码、发布 Snapshot、构建语义表与位置查询门面。
-func (s *Service) OpenDocument(uri, text string, version, snapshotID, documentID uint64) (*OpenResult, error) {
+// importPath 可选：提供后 gxcore 用它区分同名包（a/util 与 b/util）。
+func (s *Service) OpenDocument(uri, text string, version, snapshotID, documentID uint64, importPath ...string) (*OpenResult, error) {
 	if uri == "" || snapshotID == 0 || documentID == 0 {
 		return nil, fmt.Errorf("gx: uri/snapshotId/documentId required")
 	}
@@ -116,9 +118,13 @@ func (s *Service) OpenDocument(uri, text string, version, snapshotID, documentID
 	ast := gxcore.Parse(text)
 	q := gxcore.NewQuery(text)
 
+	ip := ""
+	if len(importPath) > 0 {
+		ip = importPath[0]
+	}
 	s.mu.Lock()
 	s.docs[uri] = &docState{
-		uri: uri, text: text, version: version, snapshotID: snapshotID,
+		uri: uri, text: text, importPath: ip, version: version, snapshotID: snapshotID,
 		documentID: documentID, snapshotPath: path, query: q, table: table, ast: ast,
 	}
 	s.mu.Unlock()
@@ -364,7 +370,7 @@ func (s *Service) workspace() *gxcore.Workspace {
 	s.mu.RLock()
 	docs := make([]gxcore.WSDoc, 0, len(s.docs))
 	for uri, d := range s.docs {
-		docs = append(docs, gxcore.WSDoc{URI: uri, Src: d.text})
+		docs = append(docs, gxcore.WSDoc{URI: uri, Src: d.text, ImportPath: d.importPath})
 	}
 	s.mu.RUnlock()
 	return gxcore.NewWorkspace(docs)

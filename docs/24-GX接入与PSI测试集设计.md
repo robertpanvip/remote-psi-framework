@@ -878,3 +878,41 @@ PSI 侧也无对应接口——这是「核心写 gox-core、LSP 与 PSI 共用�
 **剩余缺口**：结构化 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` /
 泛型类型文本；同名包路径末段冲突（`a/util` 与 `b/util`）；链式 receiver 的
 completion（类型方法补全支持 `t.`，但 `b.inner.` / `makeThing().` 的补全未覆盖）。
+
+---
+
+### §10.18 P12：同名包路径末段冲突（ImportPath 精确身份）
+
+**背景**：`pkgFromImportPath` 取 import 路径末段当包名，`a/util` 与 `b/util` 会落进
+同一 `wsGroup`——pubDecls 互相覆盖、跨包 selector 跳错包、rename 串包。此前盘点列为
+"工程上最容易踩坑"的剩余缺口，本轮关闭。
+
+**实现（`gxcore.Workspace`）**：
+- `WSDoc` 新增可选 `ImportPath`；`Workspace` 新增 `byImportPath map`，分组 identity
+  改为「ImportPath 优先、否则 package 声明名」。两个同名包带不同 ImportPath 即分成
+  两个独立 group，各持自己的 pubDecls/类型索引。
+- `wsGroup` 加 `identity` 与反向指针 `w`；`pubDecl` 加 `identity`。新增
+  `groupForImportPath(path)`：先完整路径精确匹配，未登记回退末段（兼容旧调用/std）。
+- 全链路改用 identity：`crossResolve` / `dotResolveAt`（selector/点导入定义）、
+  `selectorRefsTo` / `dotImportRefsTo`（references/rename 目标判定）、
+  `resolveTypeRefDepth`（类型引用的跨包解析）、`Completion` / `SignatureAt`
+  （补全/签名切包）、`interfaceAt` 本包回退。
+- **兼容**：未传 ImportPath 的调用仍按 package 声明名分组，行为不变（守门测试覆盖）。
+
+**LSP 接线**：`gxWorkspace()` 构造 WSDoc 时用 `importPathOf(uri)`——从文件目录向上找
+go.mod，命中则 `modulePath + 相对目录`，散文件返回空串回退。
+
+**PSI 接线**：`OpenDocument` 加可选 `importPath ...string`（可变参数兼容全部既有调用），
+存到 `docState`，`workspace()` 传给 WSDoc；gxserver `command` 加 `importPath` 字段，
+`OPEN_DOCUMENT` 透传。IDE 可选提供，未提供回退旧行为。
+
+**验证**：gxcore 4 个（两 util 分两组、au/bu.Help 精确定义、references 不串包、无
+ImportPath 兼容合并）；桌面 LSP 1 个（真实 go.mod 项目两 util）；PSI 1 个。全量
+gox-core 37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `43c530c0c58d` → `00394376e2ef`。
+
+**提交**：gox-core `0039437`；framework 本提交。
+
+**剩余缺口**：结构化 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` /
+泛型类型文本；链式 receiver 的 completion（`b.inner.` / `makeThing().` 补全未覆盖）。

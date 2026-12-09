@@ -480,3 +480,26 @@ func TestServiceSignatureAt(t *testing.T) {
 		t.Fatalf("活动参数应为 1: %+v", sig)
 	}
 }
+
+// §10.18：同名包路径末段冲突 PSI 守门（ImportPath 区分 a/util 与 b/util）。
+func TestServiceSamePackageSeparated(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriA, uriB, uriApp = "file:///sp_a.gx", "file:///sp_b.gx", "file:///sp_app.gx"
+	srcUtil := "package util\n\npub func Help() {}\n"
+	srcApp := "package app\n\nimport au \"mod.com/a/util\"\nimport bu \"mod.com/b/util\"\n\nfunc run() {\n    au.Help()\n    bu.Help()\n}\n"
+	if _, err := svc.OpenDocument(uriA, srcUtil, 1, 9301, 9401, "mod.com/a/util"); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriB, srcUtil, 1, 9302, 9402, "mod.com/b/util"); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9303, 9403); err != nil { t.Fatal(err) }
+	lines := strings.Split(srcApp, "\n")
+	// au.Help() 在 line6，bu.Help() 在 line7。
+	defA, err := svc.DefinitionCrossFile(uriApp, 6, strings.Index(lines[6], "Help"))
+	if err != nil { t.Fatal(err) }
+	defB, err := svc.DefinitionCrossFile(uriApp, 7, strings.Index(lines[7], "Help"))
+	if err != nil { t.Fatal(err) }
+	if defA == nil || defA.URI != uriA {
+		t.Fatalf("au.Help 应跳 a/util，得到 %+v", defA)
+	}
+	if defB == nil || defB.URI != uriB {
+		t.Fatalf("bu.Help 应跳 b/util，得到 %+v", defB)
+	}
+}

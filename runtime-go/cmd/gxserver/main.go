@@ -57,6 +57,7 @@ type command struct {
 	ExpectedVersion flexUint64 `json:"expectedVersion"`
 	URI             string     `json:"uri"`
 	Text            string     `json:"text"`
+	ImportPath      string     `json:"importPath,omitempty"` // 所属包完整路径，区分同名包
 	// 客户端 HOVER/COMPLETE 用 offsetUtf16；位置兜底 DEFINITION/REFERENCES 用 line/byteCol。
 	OffsetUtf16 int        `json:"offsetUtf16"`
 	Line        int        `json:"line"`
@@ -167,7 +168,7 @@ func (s *server) dispatch(c *command) response {
 
 	switch c.Op {
 	case "OPEN_DOCUMENT":
-		res, err := s.svc.OpenDocument(c.URI, c.Text, c.Version.u64(), c.SnapshotID.u64(), c.DocumentID.u64())
+		res, err := s.svc.OpenDocument(c.URI, c.Text, c.Version.u64(), c.SnapshotID.u64(), c.DocumentID.u64(), c.ImportPath)
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}
