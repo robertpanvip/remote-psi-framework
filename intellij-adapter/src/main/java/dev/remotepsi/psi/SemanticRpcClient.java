@@ -61,6 +61,19 @@ public interface SemanticRpcClient {
     }
 
     /**
+     * 悬停 quickInfo：后台预取某个 UTF-16 偏移的 hover 文本。默认实现立即完成。
+     * 与 complete/diagnose 同款——预取在后台线程，EDT 只读缓存。
+     */
+    default java.util.concurrent.CompletableFuture<Void> prefetchHover(String uri, int offsetUtf16) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    /** 只读 hover 缓存，零 RPC、零阻塞；无缓存/版本不符返回 null（降级到静态壳）。 */
+    default Hover hover(long snapshotId, long version, int offsetUtf16, String uri) {
+        return null;
+    }
+
+    /**
      * Phase 11：本地跨文档投影索引（零 RPC）。默认空，真实实现由
      * TcpSemanticRpcClient 后台预取后覆盖。消费方（引用解析/符号搜索）只读此表。
      */
@@ -115,6 +128,19 @@ public interface SemanticRpcClient {
             this.endUtf16 = endUtf16;
             this.role = role;
             this.name = name;
+        }
+    }
+
+    /** 悬停 quickInfo DTO：渲染后的纯文本 + UTF-16 区间。 */
+    final class Hover {
+        public final String contents;
+        public final int startUtf16;
+        public final int endUtf16;
+
+        public Hover(String contents, int startUtf16, int endUtf16) {
+            this.contents = contents;
+            this.startUtf16 = startUtf16;
+            this.endUtf16 = endUtf16;
         }
     }
 

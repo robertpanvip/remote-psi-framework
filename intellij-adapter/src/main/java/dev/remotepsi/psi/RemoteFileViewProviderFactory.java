@@ -125,6 +125,20 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
             try { reader.close(); } catch (IOException ignored) { }
             return null;
         }
-        return RemotePsiBridge.get(project).bind(file, reader, SemanticRpcClient.NOOP);
+
+        // 生产语义装配：若配置了 tsgo 后端，注入真实 rpc 并后台预取（hover/tokens/诊断），
+        // 使 IDE 的 hover/补全/诊断/语义高亮拿到真实 quickInfo；未配置时保持 NOOP 零副作用。
+        SemanticRpcClient rpc = SemanticRpcClient.NOOP;
+        TsgoSemanticService tsgo = TsgoSemanticService.getInstance();
+        if (tsgo.getEnabled()) {
+            SemanticRpcClient real = tsgo.rpc(documentId);
+            if (real != null) {
+                rpc = real;
+                String uri = file.getUrl();
+                tsgo.ensureOpenAndPrefetch(documentId, uri, reader.sourceText().toString(),
+                        reader.snapshotId, reader.documentVersion);
+            }
+        }
+        return RemotePsiBridge.get(project).bind(file, reader, rpc);
     }
 }

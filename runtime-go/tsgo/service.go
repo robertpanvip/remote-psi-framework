@@ -66,6 +66,14 @@ type DefinitionOut struct {
 	NodeID     uint64 `json:"nodeId,omitempty"`
 }
 
+// HoverOut 是 HOVER 的 quickInfo 结果（UTF-16 区间 + 渲染后的纯文本）。
+// 与 inproc/engine.go 的 HoverOut 字段语义一致，供 IDE DocumentationProvider 消费。
+type HoverOut struct {
+	Contents   string `json:"contents"`
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+}
+
 // ReferenceOut 是 REFERENCES 的单条结果。
 type ReferenceOut struct {
 	URI        string `json:"uri"`
@@ -159,6 +167,13 @@ type lspTextEdit struct {
 
 type lspWorkspaceEdit struct {
 	Changes map[string][]lspTextEdit `json:"changes"`
+}
+
+// lspHover 是 textDocument/hover 的响应。contents 是联合类型，保留原始 JSON
+// 由 hoverTextFromLsp 按 MarkupContent / string / MarkedString[] 顺序提取。
+type lspHover struct {
+	Contents json.RawMessage `json:"contents"`
+	Range    *lspRange       `json:"range"`
 }
 
 // NewService 启动 tsc/tsgo LSP 子进程。rootURI 为空时使用默认探测目录。
@@ -483,6 +498,84 @@ func toCompletionOut(in []lspCompletionItem) []CompletionOut {
 		})
 	}
 	return out
+}
+
+// Hover 返回光标处符号的 quickInfo（纯文本）与 UTF-16 区间。
+// 调用 LSP textDocument/hover，contents 的联合类型由 hoverTextFromLsp 提取，
+// 与 inproc 引擎 Hover 的语义对齐。无 hover（resp=null）时返回 (nil, nil)。
+func (s *Service) Hover(uri string, offsetUtf16 int) (*HoverOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := s.lsp.Call("textDocument/hover", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+		"position":     LspPositionForOffset(d.text, offsetUtf16),
+	}, 30*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil || string(raw) == "null" {
+		return nil, nil
+	}
+	var h lspHover
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return nil, fmt.Errorf("decode hover: %w", err)
+	}
+	start, end := 0, 0
+	if h.Range != nil {
+		start, end = LspRangeToOffsets(d.text, LspRange{
+			Start: LspPosition{Line: h.Range.Start.Line, Character: h.Range.Start.Character},
+			End:   LspPosition{Line: h.Range.End.Line, Character: h.Range.End.Character},
+		})
+	}
+	return &HoverOut{
+		Contents:   hoverTextFromLsp(h.Contents),
+		StartUtf16: start,
+		EndUtf16:   end,
+	}, nil
+}
+
+// hoverTextFromLsp 从 LSP hover.contents 的联合类型里提取纯文本。
+// 顺序与 inproc/helpers.go 的 hoverText 一致：MarkupContent.value → string →
+// MarkedString.value → MarkedString[].value（取第一个非空）。
+func hoverTextFromLsp(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	// MarkupContent: {"kind":"markdown","value":"..."}
+	var markup struct {
+		Kind  string `json:"kind"`
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &markup); err == nil && markup.Value != "" {
+		return markup.Value
+	}
+	// 纯字符串
+	var str string
+	if err := json.Unmarshal(raw, &str); err == nil && str != "" {
+		return str
+	}
+	// MarkedString: {"language":"ts","value":"..."} 或 MarkedString[]
+	var single struct {
+		Language string `json:"language"`
+		Value    string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &single); err == nil && single.Value != "" {
+		return single.Value
+	}
+	var many []struct {
+		Language string `json:"language"`
+		Value    string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &many); err == nil {
+		for _, m := range many {
+			if m.Value != "" {
+				return m.Value
+			}
+		}
+	}
+	return ""
 }
 
 // ResolveNodeID 用 tsgo 解析一个节点 ID，返回目标节点 ID。

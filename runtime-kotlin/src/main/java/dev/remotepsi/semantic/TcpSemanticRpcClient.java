@@ -50,6 +50,9 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
             new ConcurrentHashMap<>();
     // 语义高亮 token 缓存：uri -> (snapshotId, version, tokens)，换代整体作废。
     private final ConcurrentHashMap<String, SemanticTokensCacheEntry> semanticTokensCache = new ConcurrentHashMap<>();
+    // hover quickInfo 缓存：uri -> offsetUtf16 -> (snapshotId, version, hover)，换代整体作废。
+    private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, HoverCacheEntry>> hoverCache =
+            new ConcurrentHashMap<>();
     // Phase 7 同步 rename/findUsages 的预取缓存：异步结果落到本地，同步接口只读缓存（零 RPC、零阻塞）。
     private volatile RenameEdits cachedRenameEdits = null;
     private volatile long[] cachedUsages = new long[0];
@@ -72,6 +75,15 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         final Diagnostic[] diagnostics;
         DiagnosticsCacheEntry(long s, long v, Diagnostic[] d) {
             this.snapshotId = s; this.version = v; this.diagnostics = d;
+        }
+    }
+
+    private static final class HoverCacheEntry {
+        final long snapshotId;
+        final long version;
+        final Hover hover;
+        HoverCacheEntry(long s, long v, Hover h) {
+            this.snapshotId = s; this.version = v; this.hover = h;
         }
     }
 
@@ -98,6 +110,7 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         diagnosticsCache.clear();
         completionCache.clear();
         semanticTokensCache.clear();
+        hoverCache.clear();
         cachedRenameEdits = null;
         cachedUsages = new long[0];
     }
@@ -495,6 +508,56 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         SemanticTokensCacheEntry e = semanticTokensCache.get(cacheKey);
         if (e == null || e.snapshotId != snapshotId || e.version != version) return new SemanticToken[0];
         return e.tokens;
+    }
+
+    // ------- hover quickInfo：后台预取 + 按 offset 缓存 + 版本丢弃 -------
+
+    @Override
+    public CompletableFuture<Void> prefetchHover(String uri, int offsetUtf16) {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        final String cacheKey = uri == null ? "doc:" + documentId : uri;
+        final String targetUri = uri != null ? uri : this.uri;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                String req = Json.cmd("HOVER",
+                        "uri", targetUri,
+                        "offsetUtf16", offsetUtf16,
+                        "expectedVersion", java.lang.Long.toUnsignedString(expectedVer));
+                Map<String, Object> r = channel.call(req);
+                if (staleRejected(r)) { staleDiscarded.incrementAndGet(); return null; }
+                if (!Json.asBool(r.get("ok"))) throw new RuntimeException("HOVER: " + r.get("error"));
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                        || Json.asLong(r.get("version")) != expectedVer) {
+                    staleDiscarded.incrementAndGet();
+                    return null;
+                }
+                Object hv = r.get("hover");
+                if (hv != null) {
+                    Map<String, Object> m = Json.asObject(hv);
+                    String contents = m.get("contents") == null ? "" : String.valueOf(m.get("contents"));
+                    if (!contents.isEmpty()) {
+                        int start = (int) Json.asLong(m.get("startUtf16"));
+                        int end = (int) Json.asLong(m.get("endUtf16"));
+                        hoverCache.computeIfAbsent(cacheKey, k -> new ConcurrentHashMap<>())
+                                .put(offsetUtf16, new HoverCacheEntry(
+                                        expectedSnap, expectedVer, new Hover(contents, start, end)));
+                    }
+                }
+                return null;
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    @Override
+    public Hover hover(long snapshotId, long version, int offsetUtf16, String uri) {
+        if (snapshotId != this.snapshotId || version != this.version) return null;
+        String cacheKey = uri == null ? "doc:" + documentId : uri;
+        ConcurrentHashMap<Integer, HoverCacheEntry> byOffset = hoverCache.get(cacheKey);
+        if (byOffset == null) return null;
+        HoverCacheEntry e = byOffset.get(offsetUtf16);
+        if (e == null || e.snapshotId != snapshotId || e.version != version) return null;
+        return e.hover;
     }
 
     // ------- 同步契约方法：只读预取缓存，零 RPC、零阻塞 -------

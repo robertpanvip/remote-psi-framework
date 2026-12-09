@@ -786,3 +786,53 @@ pprof 复查：`mapaccess2_fast64` / `mapassign_fast64` / `evacuate_fast64` 全�
   IDE 侧 simplelang 原生 PSI 的 `PsiReferenceContributor` 路径不变。
 
 详见 docs/23。至此 simplelang 从「结构层 parity」升级为「结构 + 语义」完整移植。
+
+---
+
+### §30 生产 Hover 装配：从静态壳到真实 LSP quickInfo（2026-12-09）
+
+**诉求**：「主要就是想解决查引用/跳转/hover/hint，目前打平原生 Kotlin 实现了吗」→「Hover 肯定要改」。
+澄清后确认三件事：① 数据源走 **tsgo LSP 真实 quickInfo**（非 Go 符号表的 kind/name）；
+② **接进 IDE 生产路径**（非仅端到端验证）；③ **完整装配**（新启 runtime + 真实 rpc）。
+
+**方向反转说明**：§21 曾因用户「不要在跨进程生产路径堆 Hover」撤销跨进程 Hover，
+本次按新决策恢复——但走**正式生产能力**（后台预取 + 本地缓存 + 零 EDT 阻塞），
+与 diagnose/complete/semanticTokens 同款，不是测试探针。
+
+**发现的根因（比 hover 本身更根本）**：生产 IDE 路径 `RemoteFileViewProviderFactory`
+一直 `bind(file, reader, SemanticRpcClient.NOOP)` —— 从没接过 runtime/rpc。
+真实语义只在 `RealSemanticFeaturesTest`（反射手动 bind）和 `TsgoRpcTest`（三进程）里跑。
+所以只加 "HOVER op + client 缓存 + DocumentationProvider 读缓存" 三件套在 IDE 里永远是空缓存。
+必须先补生产语义装配。
+
+**三层改动**：
+
+1. **Go（生产 server）**：`runtime-go/tsgo/service.go` 新增 `Service.Hover(uri, offUtf16)`
+   调 LSP `textDocument/hover`，`hoverTextFromLsp` 按 MarkupContent→string→MarkedString[]
+   顺序提纯文本（对齐 inproc `hoverText`），区间映射 UTF-16；`cmd/tsgoserver/main.go`
+   加 HOVER op + expectedVersion 前置校验 + response.hover 字段。
+2. **Java 客户端**：`SemanticRpcClient` 加 `prefetchHover/hover` + `Hover` DTO（默认空）；
+   `TcpSemanticRpcClient` 实现后台预取 + 按 (uri,offset) 缓存 + 换代丢弃。
+3. **IDE 装配（新）**：`TsgoSemanticService`（applicationService，plugin.xml 注册）按系统属性
+   `-Drpsi.tsgo.{tsc,out,server,root}` 懒启 tsgoserver + 真实 client；`autoBind` 在属性配置时
+   注入真实 rpc 而非 NOOP，并 `ensureOpenAndPrefetch` 后台预取（诊断→tokens→按 token 起点逐个 hover，
+   幂等按 documentId+uri+version）；`RemoteDocumentationProvider` 优先读 hover 缓存展示 quickInfo，
+   无缓存/未装配降级到原 kind+name+snapshot 静态壳。未配置属性时全链路零副作用。
+
+**验证（全部实测）**：
+- `tsgo/service_hover_test.go`：contents 四种联合类型 7/7；
+- `TsgoHoverTest`（端到端 Java→Go→tsc LSP）：真 quickInfo `function add(a: number, b: number): number`
+  + 缓存读 0.0104ms + 换代丢弃，6/6；
+- `TsgoAssemblyTest`（装配开关）：未配置 NOOP / 配置后真实 client，5/5；
+- Go 全量 `go test ./...` 绿、`go vet` 干净；`build_main_kotlin.sh` 159 classes；
+  `run_byid_verify.sh` 16/16；`run_psi_api_verify.sh` real assertion failures=0。
+
+**边界（诚实）**：
+- 装配靠系统属性开关，默认关闭——真实 IDE 用户需配置 tsc/tsgoserver 路径才能看到 quickInfo；
+  这是「可灰度生产装配」，不是开箱即用。
+- hover 预取按语义 token 起点，用户 hover 非符号位置（空白处）读不到缓存，降级静态壳——
+  与原生 IDE hover 只在符号上有文档的行为一致。
+- 配置 tsgo 后端后，诊断/补全/语义高亮也一并从 NOOP 变真实（同一份 rpc），不只是 hover。
+- `run_platform_test_262.sh` 是 Kotlin 迁移前的旧 javac 脚本，单独编译 Java 找不到 Kotlin 类
+  （`RemoteTokenTypes` 等）而失败——历史遗留，与本次改动无关；活跃回归走 `run_byid_verify.sh`
+  等先调 `build_main_kotlin.sh` 的脚本。
