@@ -1020,5 +1020,31 @@ implementations 测试全过，全量零回归。
 
 **提交**：gox-core `f68ce63`；framework 无需改代码（API 签名未变），仅升级依赖。
 
-**剩余缺口**：签名匹配按文本规范化，未做别名展开与类型等价归一（如
-`type A = B` 与 `B` 在 implements 签名层面视为不同文本）。
+### §10.22 签名别名展开与类型等价归一
+
+**背景**：§10.20 的 implements 签名匹配按文本规范化，`type Alias = int` 与 `int`
+被视为不同签名——接口 `work(int)` 与实现 `work(Alias)` 漏判为实现。复现确认四类：
+同包纯别名、别名链（A=B=int）、复合类型内别名（`map[K]Alias`/`chan Alias`/`*Alias`）、
+跨包别名（`f.Alias` 定义在被导入包）。
+
+**实现**：
+- `methodsSatisfy` 从纯函数改为 Workspace 方法，比较前对双方签名各按方法声明
+  所在 group 做别名归一。
+- `canonicalSig(sig, pkgID)` → `canonicalFragment` token 化签名，逐个展开具名类型；
+  `expandNamedType(qual, name, ctx, seen)` 沿 `typeDeclInfo.aliasTo` 链展开到终点，
+  限定名 `f.Alias` 先用 ctx 的 import 绑定解析到目标 group 再查别名；别名目标文本
+  在别名声明所在 group 上下文递归展开。结构符/空格/内置类型原样保留；非别名保留
+  限定前缀（避免不同包同名类型误等价）。
+- 访问集合 `seen` 防环：`type A = B; type B = A` 在某节点命中即停，保证不死循环、
+  比较稳定。
+
+**验证**：gxcore 新增 `aliassig_test.go`（同包别名、别名链、map/chan/* 复合别名、
+跨包别名、别名环不 panic、非别名不误等价的反向断言），连同既有签名/implements
+测试全过，全量 32 包零回归。
+
+**依赖升级**：framework pseudo-version `f68ce635796a` → `4e62459cb409`。
+
+**提交**：gox-core 本提交；framework 无需改代码（API 签名未变），仅升级依赖。
+
+**剩余缺口**：无已知语义缺口。类型等价仍以文本归一为准，基于 GX 轻量类型图，
+未引入 go/types 的完整类型身份（设计取舍：保持零 runtime 依赖与 LSP/PSI 同源）。
