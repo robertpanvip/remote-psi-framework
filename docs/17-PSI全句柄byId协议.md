@@ -521,3 +521,34 @@ Rename（4 edits）、Diagnose（TS2322/2304/1003）、Complete（52）、Semant
 tag 隔离不受影响、全绿 + vet 干净。语义 nodeId 仍是 inproc 的 `stableNodeID(uri,off)`
 （另一套派生），仅验证引擎语义正确性；生产 LSP 路径用 `NodeIDAtOffset` 映射回 token 树/Snapshot
 同源 id（见 §19 前 tsgo 分析），两者不混用。
+
+## 21. tsgo 语义能力补齐：hover + 签名/符号/折叠/类型定义（2026-12-09）
+
+用户："常用的 PSI 功能都在 tsgo 测了吗——导航/重命名/悬停引用/跳转定义/高亮等等"，
+并明确"直接调用 lsp 方法、不要跨进程"。经两轮确认，最终决策：**只加 inproc 测试能力，
+不碰生产跨进程路径**。
+
+**能力盘点**（此前测试 vs tsgo 底层）：
+- 已测：Definition / References / Rename / SemanticTokens / Diagnose / Complete / 版本校验。
+- 缺：Hover（引擎未实现）、签名帮助 / 类型定义 / 文档符号 / 折叠（底层 `internal/ls` 支持但契约未暴露）。
+- 底层还支持实现跳转/格式化/inlay hints，但参数复杂（CrossProjectOrchestrator 等）、断言模糊，本轮不加。
+
+**本轮**（全部在 inproc 侧，build tag `tsgo_inproc`，fork module 内 go test）：
+- `engine.go` + `helpers.go`：新增 `Hover`（quickInfo，hoverText 从 union 提文本）、
+  `SignatureHelp`、`TypeDefinition`、`DocumentSymbols`、`FoldingRanges` 五个契约方法 + 对应 Out 结构。
+- `engine_semantic_test.go`：6 个硬断言测试全过——跳转目标 offset 精确、引用数量与位置、
+  rename edits、三类诊断、高亮 token、**hover 文本含符号名**、补全候选、
+  **签名 label 含类型**、**文档符号含 add/wrong**、**折叠区间合法**、
+  **类型定义 f:Foo 跳到 interface Foo**、过期版本拒绝。
+- 探针过程中修一个假设错误：诊断 code 是纯数字（codeOf 用 strconv），非 `TS` 前缀。
+- 驱动仍为 `run_semantic_regression.sh`（go test + 退出码即结果，可接 CI）。
+
+**架构边界（重要，本轮明确记录）**：
+- 进程内直调 `internal/*` 只能在 `github.com/microsoft/typescript-go` module 树内编译
+  （Go internal 可见性硬约束），主仓库 `service.go` **永远不能**直接调——这是当初走
+  `tsc --lsp --stdio` 子进程的根本原因，非疏漏。
+- 用户曾选"生产切直调"，但经说明其代价（长期依赖 115 万行 fork + Go 1.26 toolchain、
+  需把 server 搬进 fork 树编译、OpenDocument 补 Snapshot 发布、IDEA 换连新 server），
+  最终回退为"只加测试能力、保留跨进程现状"。
+- 因此本轮**未改** `service.go` / `cmd/tsgoserver`（曾加的跨进程 Hover 已撤销）。
+  inproc 语义引擎是能力验证与回归测试载体，不是生产 server。

@@ -73,6 +73,31 @@ func diagMessage(m lsproto.StringOrMarkupContent) string {
 	return ""
 }
 
+// hoverText 从 hover.contents 的联合类型里提取纯文本内容。
+// TS quickInfo 通常返回 MarkupContent（markdown），其次是纯 string。
+func hoverText(c lsproto.MarkupContentOrStringOrMarkedStringWithLanguageOrMarkedStrings) string {
+	if c.MarkupContent != nil {
+		return c.MarkupContent.Value
+	}
+	if c.String != nil {
+		return *c.String
+	}
+	if c.MarkedStringWithLanguage != nil {
+		return c.MarkedStringWithLanguage.Value
+	}
+	if c.MarkedStrings != nil {
+		for _, ms := range *c.MarkedStrings {
+			if ms.String != nil && *ms.String != "" {
+				return *ms.String
+			}
+			if ms.MarkedStringWithLanguage != nil && ms.MarkedStringWithLanguage.Value != "" {
+				return ms.MarkedStringWithLanguage.Value
+			}
+		}
+	}
+	return ""
+}
+
 // codeOf 从 IntegerOrString 取错误码字符串。
 func codeOf(c *lsproto.IntegerOrString) string {
 	if c == nil {

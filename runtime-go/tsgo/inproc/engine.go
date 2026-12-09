@@ -74,6 +74,41 @@ type SemanticTokenOut struct {
 	Name       string `json:"name,omitempty"`
 }
 
+// HoverOut 是悬停提示：Contents 为渲染后的纯文本（取 hover.contents 的
+// MarkupContent.Value / string / markedString 首段），Range 为被悬停符号的 UTF-16 区间。
+// 字段与 tsgo/service.go 的 HoverOut 对齐。
+type HoverOut struct {
+	Contents   string `json:"contents"`
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+}
+
+// SignatureHelpOut 是签名帮助：Label 为函数签名文本，ActiveParameter 为当前参数下标。
+type SignatureHelpOut struct {
+	Label           string `json:"label"`
+	ActiveParameter int    `json:"activeParameter,omitempty"`
+}
+
+// SymbolOut 是文档符号（大纲）：Name + Kind + UTF-16 区间。
+type SymbolOut struct {
+	Name       string `json:"name"`
+	Kind       int    `json:"kind"`
+	StartUtf16 int    `json:"startUtf16"`
+	EndUtf16   int    `json:"endUtf16"`
+}
+
+// FoldingRangeOut 是可折叠区间（行号，0-based）。
+type FoldingRangeOut struct {
+	StartLine int `json:"startLine"`
+	EndLine   int `json:"endLine"`
+}
+
+// TypeDefinitionOut 是类型定义跳转目标（UTF-16 区间）。
+type TypeDefinitionOut struct {
+	StartUtf16 int `json:"startUtf16"`
+	EndUtf16   int `json:"endUtf16"`
+}
+
 // ── Engine ────────────────────────────────────────────────────────────────────
 
 type docState struct {
@@ -367,6 +402,137 @@ func (e *Engine) SemanticTokens(uri string, expected uint64) ([]SemanticTokenOut
 			name = d.text[s:en]
 		}
 		out = append(out, SemanticTokenOut{StartUtf16: s, EndUtf16: en, Role: role, Name: name})
+	}
+	return out, nil
+}
+
+// Hover 返回光标处符号的悬停提示文本（quickInfo），并把 hover range 映射成 UTF-16 区间。
+func (e *Engine) Hover(uri string, offUtf16 int, expected uint64) (*HoverOut, error) {
+	d, err := e.checkVersion(uri, expected)
+	if err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	params := &lsproto.HoverParams{
+		TextDocument: lsproto.TextDocumentIdentifier{Uri: lsproto.DocumentUri(uri)},
+		Position:     lspPositionForOffset(d.text, offUtf16),
+	}
+	resp, err := svc.ProvideHover(e.ctx, params)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Hover == nil {
+		return nil, nil
+	}
+	h := resp.Hover
+	s, en := 0, 0
+	if h.Range != nil {
+		s, en = lspRangeToOffsets(d.text, *h.Range)
+	}
+	return &HoverOut{Contents: hoverText(h.Contents), StartUtf16: s, EndUtf16: en}, nil
+}
+
+// SignatureHelp 返回光标处调用的函数签名（参数提示）。
+func (e *Engine) SignatureHelp(uri string, offUtf16 int, expected uint64) (*SignatureHelpOut, error) {
+	if _, err := e.checkVersion(uri, expected); err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	d, _ := e.doc(uri)
+	resp, err := svc.ProvideSignatureHelp(e.ctx, lsproto.DocumentUri(uri),
+		lspPositionForOffset(d.text, offUtf16), nil)
+	if err != nil {
+		return nil, err
+	}
+	if resp.SignatureHelp == nil || len(resp.SignatureHelp.Signatures) == 0 {
+		return nil, nil
+	}
+	sig := resp.SignatureHelp.Signatures[0]
+	active := 0
+	if resp.SignatureHelp.ActiveParameter.Uinteger != nil {
+		active = int(*resp.SignatureHelp.ActiveParameter.Uinteger)
+	}
+	return &SignatureHelpOut{Label: sig.Label, ActiveParameter: active}, nil
+}
+
+// TypeDefinition 返回光标处符号的类型定义跳转目标（UTF-16 区间）。
+func (e *Engine) TypeDefinition(uri string, offUtf16 int, expected uint64) (*TypeDefinitionOut, error) {
+	if _, err := e.checkVersion(uri, expected); err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	d, _ := e.doc(uri)
+	resp, err := svc.ProvideTypeDefinition(e.ctx, lsproto.DocumentUri(uri),
+		lspPositionForOffset(d.text, offUtf16))
+	if err != nil {
+		return nil, err
+	}
+	// TypeDefinitionResponse 与 DefinitionResponse 是同一 union 别名，复用 extractLocations。
+	locs := extractLocations(resp)
+	if len(locs) == 0 {
+		return nil, nil
+	}
+	s, en := lspRangeToOffsets(d.text, locs[0].Range)
+	return &TypeDefinitionOut{StartUtf16: s, EndUtf16: en}, nil
+}
+
+// DocumentSymbols 返回文件的大纲符号（名称/种类/UTF-16 区间）。
+func (e *Engine) DocumentSymbols(uri string, expected uint64) ([]SymbolOut, error) {
+	if _, err := e.checkVersion(uri, expected); err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	d, _ := e.doc(uri)
+	resp, err := svc.ProvideDocumentSymbols(e.ctx, lsproto.DocumentUri(uri))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SymbolOut, 0)
+	if resp.SymbolInformations != nil {
+		for _, s := range *resp.SymbolInformations {
+			s0, e0 := lspRangeToOffsets(d.text, s.Location.Range)
+			out = append(out, SymbolOut{Name: s.Name, Kind: int(s.Kind), StartUtf16: s0, EndUtf16: e0})
+		}
+	}
+	if resp.DocumentSymbols != nil {
+		for _, s := range *resp.DocumentSymbols {
+			s0, e0 := lspRangeToOffsets(d.text, s.Range)
+			out = append(out, SymbolOut{Name: s.Name, Kind: int(s.Kind), StartUtf16: s0, EndUtf16: e0})
+		}
+	}
+	return out, nil
+}
+
+// FoldingRanges 返回文件可折叠的行区间（0-based）。
+func (e *Engine) FoldingRanges(uri string, expected uint64) ([]FoldingRangeOut, error) {
+	if _, err := e.checkVersion(uri, expected); err != nil {
+		return nil, err
+	}
+	svc, err := e.languageService(uri)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := svc.ProvideFoldingRange(e.ctx, lsproto.DocumentUri(uri))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FoldingRangeOut, 0)
+	if resp.FoldingRanges != nil {
+		for _, r := range *resp.FoldingRanges {
+			out = append(out, FoldingRangeOut{StartLine: int(r.StartLine), EndLine: int(r.EndLine)})
+		}
 	}
 	return out, nil
 }

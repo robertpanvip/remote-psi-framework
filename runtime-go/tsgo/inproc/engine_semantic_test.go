@@ -163,6 +163,119 @@ func TestTsgoSemanticDiagnoseRenameTokens(t *testing.T) {
 	}
 }
 
+// TestTsgoSemanticHoverAndComplete 验证悬停提示（quickInfo）与代码补全。
+// 这两项此前只在 demo main 里打印数量、未进正式回归；这里改为硬断言内容。
+func TestTsgoSemanticHoverAndComplete(t *testing.T) {
+	e := openSemDoc(t)
+	defer e.Close()
+
+	// 悬停 `add` 调用点：quickInfo 应含函数签名片段（"add" 与参数/返回类型信息）。
+	callOff := strings.Index(semSrc, "const wrong: string = add") + len("const wrong: string = ")
+	hover, err := e.Hover(semURI, callOff+1, 1)
+	if err != nil {
+		t.Fatalf("Hover: %v", err)
+	}
+	if hover == nil {
+		t.Fatal("Hover returned nil for a real symbol")
+	}
+	if !strings.Contains(hover.Contents, "add") {
+		t.Fatalf("Hover.Contents = %q, want it to mention the add symbol", hover.Contents)
+	}
+	if hover.StartUtf16 < 0 || hover.EndUtf16 <= hover.StartUtf16 {
+		t.Fatalf("Hover range invalid: [%d,%d)", hover.StartUtf16, hover.EndUtf16)
+	}
+
+	// 补全：在文档末尾触发，应返回非空候选且每个 label 非空。
+	comps, err := e.Complete(semURI, len(semSrc), 1)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if len(comps) == 0 {
+		t.Fatal("Complete returned 0 items")
+	}
+	for _, c := range comps {
+		if c.Label == "" {
+			t.Fatal("Complete has an item with empty label")
+		}
+	}
+}
+
+// TestTsgoSemanticSignatureSymbolsFolding 验证签名帮助、文档符号、折叠区间。
+func TestTsgoSemanticSignatureSymbolsFolding(t *testing.T) {
+	e := openSemDoc(t)
+	defer e.Close()
+
+	// 签名帮助：在 add(1,2) 的括号内触发，应返回 add 的完整签名。
+	callOff := strings.Index(semSrc, "const wrong: string = add") + len("const wrong: string = ")
+	sh, err := e.SignatureHelp(semURI, callOff+4, 1)
+	if err != nil {
+		t.Fatalf("SignatureHelp: %v", err)
+	}
+	if sh == nil {
+		t.Fatal("SignatureHelp returned nil at a call site")
+	}
+	if !strings.Contains(sh.Label, "add") || !strings.Contains(sh.Label, "number") {
+		t.Fatalf("SignatureHelp.Label = %q, want add signature with number types", sh.Label)
+	}
+
+	// 文档符号：应含 add（函数）与 wrong（变量），区间合法。
+	syms, err := e.DocumentSymbols(semURI, 1)
+	if err != nil {
+		t.Fatalf("DocumentSymbols: %v", err)
+	}
+	names := make(map[string]bool)
+	for _, s := range syms {
+		names[s.Name] = true
+		if s.StartUtf16 < 0 || s.EndUtf16 <= s.StartUtf16 || s.EndUtf16 > len(semSrc) {
+			t.Fatalf("symbol %q has invalid range [%d,%d)", s.Name, s.StartUtf16, s.EndUtf16)
+		}
+	}
+	if !names["add"] || !names["wrong"] {
+		t.Fatalf("DocumentSymbols missing add/wrong; got %v", names)
+	}
+
+	// 折叠区间：样例有多行，应至少返回一个合法区间。
+	folds, err := e.FoldingRanges(semURI, 1)
+	if err != nil {
+		t.Fatalf("FoldingRanges: %v", err)
+	}
+	if len(folds) == 0 {
+		t.Fatal("FoldingRanges returned 0")
+	}
+	for _, f := range folds {
+		if f.StartLine < 0 || f.EndLine < f.StartLine {
+			t.Fatalf("invalid folding range [%d,%d]", f.StartLine, f.EndLine)
+		}
+	}
+}
+
+// TestTsgoSemanticTypeDefinition 验证类型定义跳转：f: Foo 应跳到 interface Foo 的声明。
+func TestTsgoSemanticTypeDefinition(t *testing.T) {
+	e := NewEngine()
+	const uri = "file:///home/projects/p/src/index.ts"
+	src := "interface Foo { x: number }\nconst f: Foo = { x: 1 };\n"
+	if err := e.OpenDocument(uri, src, 1); err != nil {
+		e.Close()
+		t.Fatal(err)
+	}
+	defer e.Close()
+
+	// `const f: Foo` 里 f 的位置。
+	off := strings.Index(src, "const f") + len("const ")
+	td, err := e.TypeDefinition(uri, off, 1)
+	if err != nil {
+		t.Fatalf("TypeDefinition: %v", err)
+	}
+	if td == nil {
+		t.Fatal("TypeDefinition returned nil for a typed declaration")
+	}
+	// 应跳到 interface Foo 的 Foo（offset 10..13）。
+	wantStart := strings.Index(src, "interface Foo") + len("interface ")
+	if td.StartUtf16 != wantStart || td.EndUtf16 != wantStart+3 {
+		t.Fatalf("TypeDefinition = [%d,%d), want [%d,%d)", td.StartUtf16, td.EndUtf16, wantStart, wantStart+3)
+	}
+}
+
 // TestTsgoSemanticStaleVersionRejection 验证过期版本被拒（换代一致性契约）。
 func TestTsgoSemanticStaleVersionRejection(t *testing.T) {
 	e := openSemDoc(t)
