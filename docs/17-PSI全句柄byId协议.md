@@ -474,3 +474,24 @@ parser parity 防线。全量 Go 测试 + vet 全绿。
 - `TestLanguageStructOpsLocalShortcut`：过 `ByIdClient.Call` 的 getParent/getChildren/
   elementType 走本地短路（不起 server，超时即判失败），结果与对象树直读一致。
 - 全量 Go 测试 + vet 全绿；docs/03 补 languageId=3 分配。
+
+## 19. 第三门移植语言 TOML 接入本地对象树链路（2026-12-09）
+
+用户："你不是还移植了一门语言吗。"——补接漏掉的第三门移植语言 **TOML**
+（`docs/13`：IDEA 2026.2 bundled 插件 `org.toml.lang` 词法+语法 Go 移植，
+全语法穷举逐字节 parity 100%），languageId=4。
+
+**接入方式**（与 §18 的 simplelang/tsgo 完全同构，结构层）：
+- 新增 `toml/snapshot.go`：把 `toml.Parse` 的 `*ParseTree` 前序扁平化 + **结构路径
+  FNV-1a 稳定 nodeId** + ElementType→语言内 typeId 映射（复合节点/token/标点分号，
+  双关 token `BARE_KEY_OR_*`、空串 DOT 各占独立 id）+ UTF-16 区间显式直传。
+- 语义不接：TOML 是声明式配置语言、无 `PsiReference`，忠实官方语义。
+- **不动 parser.go / lexer.go**：IDEA parity 与 `toml` 包全部现有测试零回归。
+
+**测试**（`toml_bridge_test.go`，独立新文件，只增不改，复用 §18 的 `langCase`/`allNodes`）：
+建树 + 每节点沿 parent 回根 / 跨 snapshotId 的 nodeId 稳定 / 结构 op 经 `ByIdClient`
+本地短路零 IPC 且 == 对象树直读 / Snapshot Header 的 languageId==4。
+全量 Go 测试 + vet 全绿；docs/03 补 languageId=4 分配。
+
+**至此三门移植语言（simplelang / tsgo / toml）全部接入**「Snapshot → LocalTreeView
+对象树 → 结构 op 零 IPC」链路；语义 op 未绑定符号表时一律回退跨进程 Kotlin，机制不变。
