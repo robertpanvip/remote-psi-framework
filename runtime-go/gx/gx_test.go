@@ -411,3 +411,26 @@ func TestServiceImplementations(t *testing.T) {
 		t.Fatalf("PSI implementation 应含 A、B，得到 %+v", impls)
 	}
 }
+
+// §10.16：别名展开 + 链式 receiver 的 PSI 守门（走 DefinitionCrossFile）。
+func TestServiceAliasAndChainDefinition(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uriFoo, uriApp = "file:///ac_foo.gx", "file:///ac_app.gx"
+	srcFoo := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n"
+	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\ntype MyThing = f.Thing\n\ntype Box struct {\n    inner f.Thing\n}\n\nfunc run() {\n    var a MyThing\n    a.DoWork()\n    var b Box\n    b.inner.DoWork()\n}\n"
+	if _, err := svc.OpenDocument(uriFoo, srcFoo, 1, 9281, 9381); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9282, 9382); err != nil { t.Fatal(err) }
+	lines := strings.Split(srcApp, "\n")
+	// alias a.DoWork() 在 line12
+	def1, err := svc.DefinitionCrossFile(uriApp, 12, strings.Index(lines[12], "DoWork"))
+	if err != nil { t.Fatal(err) }
+	if def1 == nil || def1.Name != "DoWork" || def1.URI != uriFoo {
+		t.Fatalf("别名方法定义应跳 foo.gx DoWork，得到 %+v", def1)
+	}
+	// 字段链 b.inner.DoWork() 在 line14
+	def2, err := svc.DefinitionCrossFile(uriApp, 14, strings.Index(lines[14], "DoWork"))
+	if err != nil { t.Fatal(err) }
+	if def2 == nil || def2.Name != "DoWork" || def2.URI != uriFoo {
+		t.Fatalf("字段链方法定义应跳 foo.gx DoWork，得到 %+v", def2)
+	}
+}

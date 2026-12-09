@@ -813,3 +813,27 @@ gxcore 命中即返回 Location/[]Location；未命中（std 接口如 io.Reader
 **剩余缺口**（更新盘点）：completion / signatureHelp 仍走 typecheck + GOROOT（未收敛，
 且 PSI 无接口）；轻量类型图的别名展开、链式/字段 receiver、结构化 implements（按签名）、
 `map[K]V`/`chan T`/泛型类型文本；同名包路径末段冲突（`a/util` 与 `b/util`）。
+
+### §10.16 P10：别名展开与链式 receiver
+
+**实现（`gxcore.Workspace`，`typelink.go`）**：
+- `typeDeclInfo.aliasTo` 记录 `type A = B` 的目标类型文本；`resolveTypeRefDepth` 递归
+  展开别名（带 `seen` 访问集合防环），别名目标在该声明所在 package 的上下文解析，
+  跨包别名（`type MyThing = f.Thing`）正确落到目标类型。
+- `typeDeclInfo.fields` 建 struct 字段名→类型文本表（第三遍扫 NFieldDecl）。
+- `receiverTypeKeyAt` 统一解析 selector 左侧接收者，支持三形态：简单变量 `a.M()`、
+  调用链 `makeThing().M()`（FuncResult）、字段链 `b.inner.M()`（字段类型表→递归）。
+- **顺带修两个真实 bug**：标识符切片少算 `+1`（标识符起点 off-by-one）；新增别名字段
+  时 struct 类型的 aliasTo 误取（仅 kind=alias 才取别名目标）。
+
+**验证**：gxcore 5 个（别名 typeDefinition、别名方法 definition、字段链、调用链、负向
+不误跳）；PSI 1 个端到端（别名 + 字段链走 DefinitionCrossFile）。全量 gox-core 37 包、
+framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `f7193426f588` → `88dc7ce118c6`。
+
+**提交**：gox-core `88dc7ce`；framework 本提交。
+
+**剩余缺口**：completion / signatureHelp 仍走 typecheck + GOROOT（未收敛）；结构化
+implements（按方法签名而非名字集合）；`map[K]V` / `chan T` / 泛型类型文本；同名包
+路径末段冲突（`a/util` 与 `b/util`）。
