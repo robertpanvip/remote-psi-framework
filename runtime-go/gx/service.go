@@ -12,6 +12,7 @@ package gx
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
 	gxcore "github.com/robertpanvip/gox-core/pkg/gxcore"
@@ -337,6 +338,26 @@ type FileTextEditOut struct {
 	Replacement string `json:"replacement"`
 }
 
+// CompletionOut 是一条编辑器补全候选（与 LSP CompletionItem 语义同源）。
+type CompletionOut struct {
+	Name   string `json:"name"`
+	Kind   int    `json:"kind"` // gxcore SymbolRole: 1 func 3 var 4 type 5 enum
+	Detail string `json:"detail,omitempty"`
+}
+
+// SignatureParamOut 是签名中一个参数在 label 内的字节区间。
+type SignatureParamOut struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// SignatureOut 是被调函数的签名提示（与 LSP SignatureHelp 语义同源）。
+type SignatureOut struct {
+	Label       string              `json:"label"`
+	Params      []SignatureParamOut `json:"params,omitempty"`
+	ActiveParam int                 `json:"activeParam"`
+}
+
 // workspace 在已打开文档上构建跨文件查询视图。PSI 请求频率低，不缓存，
 // 读锁下取快照后立即释放——避免与 OpenDocument 写入竞争。
 func (s *Service) workspace() *gxcore.Workspace {
@@ -427,4 +448,52 @@ func (s *Service) RenameCrossFile(uri string, line, byteCol int, newName string)
 		add(r)
 	}
 	return out, nil
+}
+
+// CompletionAt 按 (uri, line, byteCol) 在点号上下文给出成员补全（§10.17）。
+// 用户包内类型方法/struct 字段/跨包 pub 成员走 gxcore 精确语义；
+// std/未知 receiver 返回空切片，交回 IDE 侧符号表补全。
+func (s *Service) CompletionAt(uri string, line, byteCol int) ([]CompletionOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	cands := s.workspace().Completion(uri, line, byteCol)
+	out := make([]CompletionOut, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, CompletionOut{Name: c.Name, Kind: int(c.Kind), Detail: c.Detail})
+	}
+	return out, nil
+}
+
+// SignatureAt 按 (uri, line, byteCol) 在实参位置给出被调函数签名（§10.17）。
+// 用户包内函数/方法走 gxcore Bindings 精确签名；std/未知返回 nil。
+// 本方法不含 GOROOT 回退——PSI 以 GX 用户代码为权威，std 由 IDE 侧类型系统补齐。
+func (s *Service) SignatureAt(uri string, line, byteCol int) (*SignatureOut, error) {
+	if _, err := s.getDoc(uri); err != nil {
+		return nil, err
+	}
+	info := s.workspace().SignatureAt(uri, line, byteCol)
+	if info == nil {
+		return nil, nil
+	}
+	params := make([]SignatureParamOut, 0, len(info.Params))
+	from := strings.Index(info.Label, "(")
+	if from < 0 {
+		from = 0
+	}
+	for _, pt := range info.Params {
+		if pt == "" {
+			params = append(params, SignatureParamOut{})
+			continue
+		}
+		idx := strings.Index(info.Label[from:], pt)
+		if idx < 0 {
+			params = append(params, SignatureParamOut{})
+			continue
+		}
+		st := from + idx
+		params = append(params, SignatureParamOut{Start: st, End: st + len(pt)})
+		from = st + len(pt)
+	}
+	return &SignatureOut{Label: info.Label, Params: params, ActiveParam: info.ActiveParam}, nil
 }

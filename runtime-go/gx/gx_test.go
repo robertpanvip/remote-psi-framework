@@ -434,3 +434,49 @@ func TestServiceAliasAndChainDefinition(t *testing.T) {
 		t.Fatalf("字段链方法定义应跳 foo.gx DoWork，得到 %+v", def2)
 	}
 }
+
+// §10.17：Completion / Signature PSI 守门（与 LSP 同源 gxcore）。
+func TestServiceCompletionAt(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uri = "file:///psi_comp.gx"
+	src := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n\nfunc run() {\n    var t Thing\n    t.\n}\n"
+	if _, err := svc.OpenDocument(uri, src, 1, 9291, 9391); err != nil {
+		t.Fatal(err)
+	}
+	line := 8
+	col := strings.Index(strings.Split(src, "\n")[line], "t.") + 2
+	cands, err := svc.CompletionAt(uri, line, col)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, c := range cands {
+		if c.Name == "DoWork" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("t. 补全应含 DoWork，得到 %+v", cands)
+	}
+}
+
+func TestServiceSignatureAt(t *testing.T) {
+	svc := NewService(t.TempDir())
+	const uri = "file:///psi_sig.gx"
+	src := "package foo\n\npub func Add(a int, b string) int { return 0 }\n\nfunc run() {\n    Add(1, \"x\")\n}\n"
+	if _, err := svc.OpenDocument(uri, src, 1, 9292, 9392); err != nil {
+		t.Fatal(err)
+	}
+	line := 5
+	col := strings.Index(strings.Split(src, "\n")[line], "\"x\"")
+	sig, err := svc.SignatureAt(uri, line, col)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig == nil || !strings.Contains(sig.Label, "Add") || !strings.Contains(sig.Label, "string") {
+		t.Fatalf("签名不符: %+v", sig)
+	}
+	if sig.ActiveParam != 1 {
+		t.Fatalf("活动参数应为 1: %+v", sig)
+	}
+}

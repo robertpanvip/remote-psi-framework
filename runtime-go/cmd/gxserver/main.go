@@ -105,12 +105,14 @@ type response struct {
 	FileReferences    []gx.FileRefOut      `json:"fileReferences,omitempty"`
 	FileEdits         []gx.FileTextEditOut `json:"fileEdits,omitempty"`
 	// §10.15：typeDefinition / implementation（跨文件，与 LSP 同源 gxcore）。
-	TypeDefinition    *gx.FileDefOut  `json:"typeDefinition,omitempty"`
-	Implementations   []gx.FileDefOut `json:"implementations,omitempty"`
+	TypeDefinition  *gx.FileDefOut  `json:"typeDefinition,omitempty"`
+	Implementations []gx.FileDefOut `json:"implementations,omitempty"`
+	// §10.17：completion / signatureHelp（与 LSP 同源 gxcore 编辑器能力）。
+	Completions []gx.CompletionOut `json:"completions,omitempty"`
+	Signature   *gx.SignatureOut   `json:"signature,omitempty"`
 	SemanticTokens []semantic.SemanticToken `json:"semanticTokens,omitempty"`
 	Symbols        []symbolOut              `json:"symbols,omitempty"`
 	Diagnostics    []struct{}               `json:"diagnostics,omitempty"`
-	Completions    []struct{}               `json:"completions,omitempty"`
 	ElapsedMs      int64                    `json:"elapsedMs,omitempty"`
 }
 
@@ -252,10 +254,24 @@ func (s *server) dispatch(c *command) response {
 		}
 		return withMeta(response{OK: true, Symbols: out, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(uri)))
 
-	case "DIAGNOSE", "COMPLETE":
-		// GX 当前不产出诊断/补全；返回 ok + 空数组，保持 prefetch 链路不报错。
-		return withMeta(response{OK: true, Diagnostics: []struct{}{}, Completions: []struct{}{},
+	case "DIAGNOSE":
+		// GX 当前不产出诊断；返回 ok + 空数组，保持 prefetch 链路不报错。
+		return withMeta(response{OK: true, Diagnostics: []struct{}{},
 			ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "COMPLETE", "COMPLETION_XFILE": // §10.17：补全（gxcore 统一核心）
+		cands, err := s.svc.CompletionAt(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, Completions: cands, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
+
+	case "SIGNATURE_XFILE": // §10.17：实参位置签名（gxcore 统一核心）
+		sig, err := s.svc.SignatureAt(c.URI, c.Line, c.ByteCol)
+		if err != nil {
+			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
+		}
+		return withMeta(response{OK: true, Signature: sig, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
 
 	case "DEFINITION": // 扩展：位置查定义（line/byteCol）
 		def, err := s.svc.Definition(c.URI, c.Line, c.ByteCol)

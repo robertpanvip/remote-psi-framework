@@ -837,3 +837,44 @@ framework 26 包绿。
 **剩余缺口**：completion / signatureHelp 仍走 typecheck + GOROOT（未收敛）；结构化
 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` / 泛型类型文本；同名包
 路径末段冲突（`a/util` 与 `b/util`）。
+
+---
+
+### §10.17 P11：completion / signatureHelp 收敛到 gxcore（消除最后的双引擎）
+
+**背景**：经过 P9（typeDefinition/implementation）后，LSP 仅剩 completion /
+signatureHelp 仍完全依赖 `compiler.Compile` + `internal/typecheck` + GOROOT 磁盘视图，
+PSI 侧也无对应接口——这是「核心写 gox-core、LSP 与 PSI 共用」纪律的最后一道裂缝。
+本轮把用户包内的补全与实参签名收敛到 gxcore，std 场景保留回退，彻底做到「同一份
+语义、两端共用」。
+
+**实现（`gxcore.Workspace`，`editorapi.go`）**：
+- `Completion(uri, line, byteCol)`：点号上下文定位 receiver，三形态——
+  ① 包别名 `f.` → 被导入包 `pubDecls`（跨包 pub 成员）；
+  ② 具名类型变量 `t.` → 类型方法表 `idx.methods[T]` + struct 字段 `td.fields`；
+  ③ 点号后已敲前缀 `t.D` 仍能越过前缀定位点号。std/universe（`fmt.` 不在 workspace）
+  返回 nil，交回 LSP typecheck + GOROOT，零回归。
+- `SignatureAt(uri, line, byteCol)`：光标在 `(` / `,` 后向左反查被调函数，支持
+  `f.Add(` 切到被导入包；用 `compiler.Bindings.FuncSigRaw` 给出参数类型与返回类型，
+  顶层逗号计数算活动参数。Bindings 新增精确 `FuncParamCount(name)`（未收录返回 -1，
+  空参返回 0），避免调用方猜测。
+- 两者只产出语义结构（`CompletionItem` / `SignatureInfo`），不含 LSP/PSI 协议类型。
+
+**LSP 接线**：`completion` / `signatureHelp` 改为 gxcore 优先，命中即返回；
+未命中走原 typecheck + 符号表回退链，现有 std 测试（fmt./strings.Replacer/fmt.Sprintf）
+全部零改动通过。
+
+**PSI 接线**：`gx.Service` 新增 `CompletionAt` / `SignatureAt`，`gxserver` 新增
+`COMPLETION_XFILE` / `SIGNATURE_XFILE` 两个 op；旧的占位 `COMPLETE` op 也接入 gxcore
+补全，移除旧的 `Completions []struct{}` 空占位字段。结果结构与 LSP 语义同源。
+
+**验证**：gxcore 9 个（类型方法/字段/包别名/前缀定位/std 回退、函数/方法签名、
+实参位置/未知回退）；桌面 LSP 3 个；PSI 2 个。全量 gox-core 37 包、framework 26 包绿。
+
+**依赖升级**：framework pseudo-version `88dc7ce118c6` → `43c530c0c58d`。
+
+**提交**：gox-core `43c530c`；framework 本提交。
+
+**剩余缺口**：结构化 implements（按方法签名而非名字集合）；`map[K]V` / `chan T` /
+泛型类型文本；同名包路径末段冲突（`a/util` 与 `b/util`）；链式 receiver 的
+completion（类型方法补全支持 `t.`，但 `b.inner.` / `makeThing().` 的补全未覆盖）。
