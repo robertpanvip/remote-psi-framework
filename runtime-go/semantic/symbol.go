@@ -282,6 +282,16 @@ func (t *Table) Symbols() []Symbol {
 	return append([]Symbol(nil), t.symbols...)
 }
 
+// SymbolByID 按 nodeId 取符号，O(1)。不存在返回 ok=false。
+// 供 byId 架构的服务端（如 GX）按节点回答 hover/definition 的 UTF-16 区间。
+func (t *Table) SymbolByID(nodeID uint64) (Symbol, bool) {
+	idx, ok := t.byID[nodeID]
+	if !ok {
+		return Symbol{}, false
+	}
+	return t.symbols[idx], true
+}
+
 // SemanticTokens 返回全部语义高亮区间（供 IDE 语义着色消费）。
 // 每个符号的 UTF-16 区间 + 语义角色；词法高亮由 SyntaxHighlighter 另行负责。
 func (t *Table) SemanticTokens() []SemanticToken {

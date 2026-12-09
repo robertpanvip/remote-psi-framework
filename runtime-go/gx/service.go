@@ -1,0 +1,293 @@
+// Package gx service.go —— GX 语言服务进程（docs/24 §2.3 P4）。
+//
+// 它是 tsgoserver 的 GX 对应物，但不需要外部 LSP：语言语义完全来自 gox-core
+// 统一核心（gxcore.Parse/Analyze/Query），framework 只负责编码成 Snapshot +
+// 精确语义边，经 byId / RPC 喂给 idea-plugin。
+//
+// 能力对齐 tsgoserver：OPEN_DOCUMENT / RESOLVE / FIND_USAGES / RENAME /
+// HOVER / DEFINITION / REFERENCES / SEMANTIC_TOKENS。
+// byId 架构下主路径按 nodeId 查询（UTF-16 区间来自 semantic.Table）；
+// 位置查询（line/byteCol）走 gxcore.Query，仅作编辑器光标兜底。
+package gx
+
+import (
+	"fmt"
+	"sync"
+
+	gxcore "github.com/robertpanvip/gox-core/pkg/gxcore"
+	"remote-psi/runtime-go/semantic"
+	"remote-psi/runtime-go/snapshot"
+)
+
+// OpenResult 是 OPEN_DOCUMENT 的返回（与 tsgoserver.OpenResult 同形状）。
+type OpenResult struct {
+	DocumentID   uint64 `json:"documentId"`
+	SnapshotID   uint64 `json:"snapshotId"`
+	Version      uint64 `json:"version"`
+	SnapshotPath string `json:"snapshotPath"`
+	NodeCount    int    `json:"nodeCount"`
+	LanguageID   uint32 `json:"languageId"`
+}
+
+// DefOut 是一次定义查询的结果（节点 ID + UTF-16 区间）。
+type DefOut struct {
+	NodeID     uint64 `json:"nodeId,omitempty"`
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+	Name       string `json:"name,omitempty"`
+	Role       int    `json:"role,omitempty"`
+}
+
+// HoverOut 是悬停结果。
+type HoverOut struct {
+	Name       string `json:"name"`
+	TypeText   string `json:"typeText,omitempty"`
+	Doc        string `json:"doc,omitempty"`
+	Role       int    `json:"role,omitempty"`
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+}
+
+// RefOut 是一条引用位置。
+type RefOut struct {
+	NodeID     uint64 `json:"nodeId"`
+	StartUtf16 uint32 `json:"startUtf16"`
+	EndUtf16   uint32 `json:"endUtf16"`
+}
+
+// TextEditOut 与 semantic.TextEdit 对齐（UTF-16 区间）。
+type TextEditOut struct {
+	StartUtf16  uint32 `json:"startUtf16"`
+	EndUtf16    uint32 `json:"endUtf16"`
+	Replacement string `json:"replacement"`
+}
+
+type docState struct {
+	uri          string
+	text         string
+	version      uint64
+	snapshotID   uint64
+	documentID   uint64
+	snapshotPath string
+	query        *gxcore.Query
+	table        *semantic.Table
+	ast          *gxcore.AST
+}
+
+// DocMeta 是一个已打开 GX 文档的 Snapshot 元信息（对齐 tsgo.DocMeta）。
+type DocMeta struct {
+	DocumentID   uint64 `json:"documentId"`
+	SnapshotID   uint64 `json:"snapshotId"`
+	Version      uint64 `json:"version"`
+	SnapshotPath string `json:"snapshotPath"`
+}
+
+// Service 持有每个已打开 .gx 文档的统一核心 + Snapshot + 语义表。
+// 并发安全：IDE 的语义请求可能并发到达，文档状态用 RWMutex 保护。
+type Service struct {
+	mu     sync.RWMutex
+	outDir string
+	docs   map[string]*docState
+}
+
+// NewService 创建 GX 语言服务。outDir 为快照发布目录（与 framework SnapshotReader 约定一致）。
+func NewService(outDir string) *Service {
+	return &Service{outDir: outDir, docs: map[string]*docState{}}
+}
+
+// OpenDocument 解析源码、发布 Snapshot、构建语义表与位置查询门面。
+func (s *Service) OpenDocument(uri, text string, version, snapshotID, documentID uint64) (*OpenResult, error) {
+	if uri == "" || snapshotID == 0 || documentID == 0 {
+		return nil, fmt.Errorf("gx: uri/snapshotId/documentId required")
+	}
+	data, err := BuildSnapshotBytes(text, snapshotID, documentID, version)
+	if err != nil {
+		return nil, err
+	}
+	path, err := snapshot.PublishAtomic(s.outDir, snapshotID, data)
+	if err != nil {
+		return nil, fmt.Errorf("gx: publish snapshot: %w", err)
+	}
+	table, err := BuildSymbols(text, snapshotID, version)
+	if err != nil {
+		return nil, err
+	}
+	ast := gxcore.Parse(text)
+	q := gxcore.NewQuery(text)
+
+	s.mu.Lock()
+	s.docs[uri] = &docState{
+		uri: uri, text: text, version: version, snapshotID: snapshotID,
+		documentID: documentID, snapshotPath: path, query: q, table: table, ast: ast,
+	}
+	s.mu.Unlock()
+
+	return &OpenResult{
+		DocumentID: documentID, SnapshotID: snapshotID, Version: version,
+		SnapshotPath: path, NodeCount: ast.Size(), LanguageID: LanguageIDGX,
+	}, nil
+}
+
+func (s *Service) getDoc(uri string) (*docState, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	d, ok := s.docs[uri]
+	if !ok {
+		return nil, fmt.Errorf("gx: document not open: %s", uri)
+	}
+	return d, nil
+}
+
+// Meta 返回该文档最近一次发布的 Snapshot 元信息（对齐 tsgo.Service.Meta）。
+func (s *Service) Meta(uri string) (*DocMeta, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	return &DocMeta{
+		DocumentID: d.documentID, SnapshotID: d.snapshotID,
+		Version: d.version, SnapshotPath: d.snapshotPath,
+	}, nil
+}
+
+func defOut(nodeID uint64, t *semantic.Table) *DefOut {
+	sym, ok := t.SymbolByID(nodeID)
+	if !ok {
+		return &DefOut{NodeID: nodeID}
+	}
+	return &DefOut{
+		NodeID: nodeID, StartUtf16: sym.StartUtf16, EndUtf16: sym.EndUtf16,
+		Name: sym.Name, Role: sym.Role,
+	}
+}
+
+// ResolveNodeID 把引用节点 ID 精确解析到声明节点 ID（by 精确边，非按名），
+// 并返回声明的 UTF-16 区间——IDE 的 Ctrl+Click 主路径。
+func (s *Service) ResolveNodeID(uri string, nodeID uint64) (*DefOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	defID := d.table.Resolve(nodeID)
+	if defID == 0 {
+		return nil, nil
+	}
+	return defOut(defID, d.table), nil
+}
+
+// FindUsagesNodeID 返回绑定到该声明的全部引用节点 ID（精确边反查）。
+func (s *Service) FindUsagesNodeID(uri string, nodeID uint64) ([]uint64, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	return d.table.FindUsages(nodeID), nil
+}
+
+// RenameNodeID 为绑定到该声明的所有引用（含声明）生成 UTF-16 TextEdit。
+func (s *Service) RenameNodeID(uri string, nodeID uint64, newName string) ([]TextEditOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	edits, err := d.table.Rename(nodeID, newName)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TextEditOut, 0, len(edits))
+	for _, e := range edits {
+		out = append(out, TextEditOut{StartUtf16: e.StartUtf16, EndUtf16: e.EndUtf16, Replacement: e.Replacement})
+	}
+	return out, nil
+}
+
+// HoverNodeID 按节点 ID 返回符号说明（类型文本来自 gxcore 语义层）。
+func (s *Service) HoverNodeID(uri string, nodeID uint64) (*HoverOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	// 引用 → 声明，取声明侧类型文本更完整。
+	id := nodeID
+	if defID := d.table.Resolve(nodeID); defID != 0 {
+		id = defID
+	}
+	gid := gxcore.NodeID(id)
+	h := d.query.HoverByID(gid)
+	if h == nil {
+		sym, ok := d.table.SymbolByID(id)
+		if !ok {
+			return nil, nil
+		}
+		return &HoverOut{Name: sym.Name, Doc: "symbol " + sym.Name, Role: sym.Role,
+			StartUtf16: sym.StartUtf16, EndUtf16: sym.EndUtf16}, nil
+	}
+	sym, _ := d.table.SymbolByID(id)
+	out := &HoverOut{Name: h.Name, TypeText: h.TypeText, Doc: h.Doc, Role: int(h.Role)}
+	if sym.Name != "" {
+		out.StartUtf16, out.EndUtf16 = sym.StartUtf16, sym.EndUtf16
+	}
+	return out, nil
+}
+
+// Definition 按 0 基 (line, byteCol) 返回声明位置（编辑器光标兜底路径）。
+func (s *Service) Definition(uri string, line, byteCol int) (*DefOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	def := d.query.Definition(line, byteCol)
+	if def == nil {
+		return nil, nil
+	}
+	return defOut(uint64(def.DefID), d.table), nil
+}
+
+// Hover 按位置返回符号说明（编辑器光标兜底路径）。
+func (s *Service) Hover(uri string, line, byteCol int) (*HoverOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	id := d.query.ResolveIDAt(line, byteCol)
+	if id == nil {
+		return nil, nil
+	}
+	return s.HoverNodeID(uri, uint64(*id))
+}
+
+// References 按位置返回全部引用（精确边），节点 ID + UTF-16 区间。
+func (s *Service) References(uri string, line, byteCol int) ([]RefOut, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	id := d.query.ResolveIDAt(line, byteCol)
+	if id == nil {
+		return nil, nil
+	}
+	defID := uint64(*id)
+	// 若命中的是引用，先解析到声明。
+	if r := d.table.Resolve(defID); r != 0 {
+		defID = r
+	}
+	refs := d.table.FindUsages(defID)
+	out := make([]RefOut, 0, len(refs))
+	for _, rid := range refs {
+		sym, ok := d.table.SymbolByID(rid)
+		if !ok {
+			continue
+		}
+		out = append(out, RefOut{NodeID: rid, StartUtf16: sym.StartUtf16, EndUtf16: sym.EndUtf16})
+	}
+	return out, nil
+}
+
+// SemanticTokens 返回全部符号的语义高亮区间。
+func (s *Service) SemanticTokens(uri string) ([]semantic.SemanticToken, error) {
+	d, err := s.getDoc(uri)
+	if err != nil {
+		return nil, err
+	}
+	return d.table.SemanticTokens(), nil
+}
