@@ -525,3 +525,39 @@ NIdentExpr 引用节点**，光标在 `*` 上会命中覆盖该偏移的 `_`/外
 > 本轮聚焦」编辑器符号高亮」主路径（变量/函数/参数/遮蔽），与 references/rename 同源。
 
 **提交**：gox-core `14fbbf2`。全量 `go test ./...` 绿（37 包，FAIL 0）。
+
+### 10.7 续：rename 负向 bug（gopls renameerr，2026-12-09 晚）
+
+继续补 §10.4 剩余的 rename 负向测试（gopls `rename/basic.txt` errors.go：`_`、
+`append`/`nil` builtin、数字字面量）——**实测 4 类全部失败，且是"损坏用户代码"级 bug**。
+
+**现象**（探索测试实测）：
+- rename `_` → 把全文所有 `_`（含 `_ = x`）改成新名；
+- rename 内建 `nil` / `append` → 按名全局替换误改多处；
+- 光标落在数字字面量 `1` 上 → 把 `1` 当标识符改掉（因 `isIdentByte` 含 `0-9`）。
+
+**根因**：这些符号在 gxcore 里是未解析引用（`Definition==nil`），rename 落到
+`wordAtPos + findIdentifierEdits` 按名全局替换兜底，而该兜底只挡关键字
+（`isGoKeywordLocal`），没挡 `_`/builtin/非标识符。
+
+**修复**（`internal/lsp/server.go:rename` 入口词法守卫，早于 gxcore 精确路径）：
+- `_` → `can't rename "_"`；
+- 空词 / 首字符非标识符（`isIdentStart`，数字不算）→ `no identifier found`；
+- builtin 名单（`isBuiltinIdent`：内建函数/类型/常量，与 check.rules 的
+  `isBuiltinType` 一致）→ `built in and cannot be renamed`。
+
+**关键陷阱——不能名单误伤遮蔽**：初版用纯名单拒绝，把用户合法的
+`len := 5` 遮蔽变量也拒了（gopls 允许重命名被遮蔽的内建名）。改用
+`gxcore.Definition` 判定：`def.Name == guardWord` 才算真正同名遮蔽、放行。
+此处**不能只判 `def != nil`**——GX AST 把 `var x = nil` 整段建成覆盖较宽的声明
+节点，光标在 `nil` 上会命中 `x` 的声明（与 nearby gap 同类现象），`def.Name=x != nil`
+仍须拒绝。
+
+**守门测试** `renameerr_marker_test.go`：`TestRenameErrBlankIdentifier/BuiltinAppend/
+BuiltinNil/NonIdentifier` + 反向 `ShadowedBuiltinAllowed`。测试先于修复编写，实测
+旧实现 4 红、修复后全绿，原有 3 个 rename 测试无回归。
+
+**提交**：gox-core `31de5f7`。全量 `go test ./...` 绿（37 包，FAIL 0）。
+
+**§10.4 待办至此全部落地**。剩余 gap 均属编译器/类型图层能力，需 GX 语义成熟后补：
+nearby `*T`、跨文件/跨包 references、控制流符号高亮、复杂类型推断。
