@@ -1046,5 +1046,43 @@ implementations 测试全过，全量零回归。
 
 **提交**：gox-core 本提交；framework 无需改代码（API 签名未变），仅升级依赖。
 
-**剩余缺口**：无已知语义缺口。类型等价仍以文本归一为准，基于 GX 轻量类型图，
-未引入 go/types 的完整类型身份（设计取舍：保持零 runtime 依赖与 LSP/PSI 同源）。
+**后续**：go/types 完整类型身份已在本章 §10.23 引入（类型权威层），弥补本节
+文本归一无法覆盖的泛型实例化等语义。
+
+### §10.23 go/types 类型权威层（复用 Go 原生类型系统）
+
+**背景**：GX = Go 语法 + 语法糖，降级产物是等价标准 Go。既然 Go 类型系统本就是
+GX 的类型系统，§10.20–§10.22 手写文本归一是绕路——`type A = B` 与 B 的完全等价、
+泛型实例化 `Box[int]` 的方法集按实参替换，文本归一都不可靠。用户提出「不能引入
+Go 原始类型吗，我们毕竟只是修改了 Go 语法」，遂引入 go/types 权威层。
+
+**实证先行**（临时 spike，未入生产）：
+- GX 降级后 `pub work(x int)` → `Work(x int)`，`type Alias = int` 原样保留，
+  `types.Implements(Impl, Worker)=true`、`(Wrong, Worker)=false`；
+- GX 类型锚点经 `sourcemap.GxToGo` 可精确映回 Go 声明名；
+- 拼接源码含多个 package clause → 降级非法，必须按单文档分别降级、同包多文件 Check；
+- 递归 importer（GX 包现场降级 + std 回退 importer.Default）跨包别名判定正确。
+
+**实现**（`pkg/gxcore/typeauthority.go`）：
+- `typeAuthority` 懒加载、并发安全、按 identity 缓存 `go/types.Package`；每个 GX
+  文档经 `compiler.Compile` 降级为 GoSource，作为同包多文件交给 `types.Config.Check`；
+- `gxImporter` 递归：GX 包从 workspace 源码现场降级 Check，标准库/三方包回退
+  `importer.Default`；GX 注入的运行时包缺失由 `Error` 回调容忍，不影响类型声明入 scope；
+- `AuthorityImplements(iface, cand) (ok, decided)`：`types.Implements` 精确判定，
+  同时检查 T 与 *T 覆盖指针接收者方法集；`decided=false` 表示权威层不可用/失败；
+- `Implementations` 改为权威层优先、`decided=false` 回退 §10.20–§10.22 轻量签名匹配，
+  零行为回归（std/GOROOT/异常源码仍走原路径）。
+
+**关键收益**：泛型实例化——`IntBox = Box[int]` 的 `get() int` 满足 `Getter` 接口、
+`StrBox = Box[string]` 不满足，权威层正确判定；这是手写文本签名无法做到的。
+白盒确认权威层真正生效（轻量图把 `type Impl int` 误判为 alias，权威层仍正确判 implements）。
+
+**验证**：gxcore 新增 `typeauthority_test.go`（权威层生效性白盒、非实现拒绝、泛型实例化、
+端到端 implements、跨包递归 importer、失败回退），连同既有 implements/同名包测试全过，
+全量 32 包零回归。
+
+**依赖升级**：framework pseudo-version `4e62459cb409` → `0b4d43999278`。
+
+**提交**：gox-core `0b4d439`；framework 无需改代码（API 签名未变），仅升级依赖。
+
+**剩余缺口**：无已知语义缺口。类型身份以 go/types 为准（权威层可用时），轻量图作回退。
