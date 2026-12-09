@@ -473,3 +473,30 @@ gox-core 全量 `go test ./...` 绿（FAIL 0）。
 - nearby 指针查询（`*T` 的 `*` 跳 T）、type switch/range/slice 类型推断属类型图层能力，
   gxcore 精确边不覆盖，需 GX 编译器类型信息成熟后补。
 - 跨文件/跨包 references（gopls crosspackage.txt）依赖 GX 多文件语义索引，后续补。
+
+### 10.5 续：rename 对标暴露的第二个真实 bug（2026-12-09 晚）
+
+继续补 §10.4 待办时，对标 gopls `rename/basic.txt` + `references/shadow.txt` 又发现并修复一个
+**比 references 更严重的 bug**：
+
+**现象**：rename 局部遮蔽变量 `x`（`x := 7`）时，把包级同名 `var x` 及其他作用域的 `x`
+一起改掉——会损坏用户代码。（探索测试实测：一次 rename 误改 4 处，横跨 3 个作用域。）
+
+**根因**：rename 走的是 `symbolMap.At` + `findIdentifierEdits`（纯按名全局替换）与
+`workspaceRename`（类型图），与 references 一样没接 gxcore 精确语义边。
+
+**修复**：
+- gxcore 新增 `Query.RenameTargetAt(line,byteCol)` → `RenameTarget{Name, DeclRange, RefRanges}`：
+  声明锚点 + 词法作用域内解析到同一 NodeID 的全部引用，同名不同作用域不混入。
+- `internal/lsp.rename`：本地符号（非 enum 成员）优先走该精确目标生成 TextEdit；
+  新旧同名返回空编辑（gopls renameerr 语义）；enum 成员多拼写逻辑与 std/外部符号保留回退。
+- 守门测试 `TestRenameMarkerShadowing/FromReference/SameName` + gxcore 层 `TestGxMarkerRenameTarget*`。
+
+**nearby 指针 gap 确诊**（gopls `definition/nearby.txt`：`*T` 的 `*` 跳 T）：
+实测 GX AST 把 `var _ *T` 整体建成名为 `_` 的声明节点，类型标注中的 `T` **未建成
+NIdentExpr 引用节点**，光标在 `*` 上会命中覆盖该偏移的 `_`/外层 `f`。这是编译器层
+「类型标注建引用边」能力缺失，非 LSP 门面问题；已加 `TestGxMarkerNearbyStarKnownGap`
+（t.Skip + 明确原因）守门，待 GX parser/semantics 支持类型位置建节点后激活。
+不在本轮擅自改编译器语义。
+
+**提交**：gox-core `a634075`。全量 `go test ./...` 绿（32 包，FAIL 0）。
