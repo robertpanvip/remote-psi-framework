@@ -8,6 +8,7 @@ package document
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"unicode/utf16"
 )
 
@@ -23,6 +24,7 @@ type utf16Layout struct {
 	byteAtU16   []int  // byteAtU16[u] = 第 u 个 UTF-16 code unit 前的字节偏移；长度 utf16Len+1
 	validBoundary []bool // validBoundary[u] = 该 code unit 边界是否是合法切分点
 	utf16Len    int
+	asciiOnly   bool // 纯 ASCII 时 byteAtU16[u]==u、所有边界合法，byteOffset 可 O(1) 直返
 }
 
 func decodeRuneAt(s string, i int) (rune, int) {
@@ -43,10 +45,16 @@ func decodeRuneAt(s string, i int) (rune, int) {
 
 func buildLayout(src string) *utf16Layout {
 	units := 0
+	asciiOnly := true
 	for i := 0; i < len(src); {
 		r, size := decodeRuneAt(src, i)
+		if size > 1 || r > 0x7F { asciiOnly = false }
 		if r > 0xFFFF { units += 2 } else { units++ }
 		i += size
+	}
+	// 纯 ASCII：byteAtU16[u]==u、所有边界合法，无需分配两张 O(N) 表。
+	if asciiOnly {
+		return &utf16Layout{utf16Len: units, asciiOnly: true}
 	}
 	l := &utf16Layout{
 		byteAtU16:     make([]int, units+1),
@@ -76,6 +84,9 @@ func buildLayout(src string) *utf16Layout {
 func (l *utf16Layout) byteOffset(u uint32) (int, error) {
 	if uint64(u) > uint64(l.utf16Len) {
 		return 0, fmt.Errorf("utf16 offset %d out of range [0,%d]", u, l.utf16Len)
+	}
+	if l.asciiOnly {
+		return int(u), nil // ASCII: byteAtU16[u] = u, 全部边界合法
 	}
 	if !l.validBoundary[u] {
 		return 0, fmt.Errorf("utf16 offset %d splits a surrogate pair", u)
@@ -109,13 +120,27 @@ func ApplyTextEdits(src string, edits []TextEdit) (string, error) {
 				bes[i-1].start, bes[i-1].end, bes[i].start, bes[i].end)
 		}
 	}
-	// 从后往前拼接
-	out := src
-	for i := len(bes) - 1; i >= 0; i-- {
-		e := bes[i]
-		out = out[:e.start] + e.repl + out[e.end:]
+	// 单次分配、按段拷贝：新长度 = 原长 - Σ(被替换) + Σ(替换文本)。
+	// 旧实现从后往前 `out = src[:s] + repl + src[e:]` 每次重建整串，
+	// k 处编辑复制 O(k×N) 字节（1000 处/74KB → 74MB 分配）；这里 O(N + 总替换长)。
+	extra := 0
+	for _, e := range bes {
+		extra += len(e.repl) - (e.end - e.start)
 	}
-	return out, nil
+	newLen := len(src) + extra
+	if newLen < 0 {
+		return "", fmt.Errorf("invalid edit: negative result length")
+	}
+	var b strings.Builder
+	b.Grow(newLen)
+	prev := 0
+	for _, e := range bes {
+		b.WriteString(src[prev:e.start])
+		b.WriteString(e.repl)
+		prev = e.end
+	}
+	b.WriteString(src[prev:])
+	return b.String(), nil
 }
 
 // Utf16Length 返回源码的 UTF-16 code unit 长度（与 utf16.Encode 一致）。
@@ -131,6 +156,12 @@ func ByteToUtf16(src string, byteOffset int) (uint32, error) {
 	}
 	l := buildLayout(src)
 	// 反查：byteAtU16[u] == byteOffset 且 u 是合法边界
+	if l.asciiOnly {
+		if byteOffset <= l.utf16Len {
+			return uint32(byteOffset), nil
+		}
+		return 0, fmt.Errorf("byte offset %d is not a rune boundary", byteOffset)
+	}
 	for u := 0; u <= l.utf16Len; u++ {
 		if l.byteAtU16[u] == byteOffset && l.validBoundary[u] {
 			return uint32(u), nil

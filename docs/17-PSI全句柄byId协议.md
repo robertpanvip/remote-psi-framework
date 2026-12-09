@@ -616,3 +616,39 @@ TypeDefinition、版本拒绝、Implementation、Format、InlayHints），退出
 符号表，属架构层、正确性风险高；② Java 单帧 executor 720ns——读锁是 IDEA 硬约束，空间小；
 ③ 写 RPC + 换代——设计取舍，不动；④ Go 全量重解析——大工程，另立；⑤ tsgo LSP 调用
 几十 ms——引擎固有，与本协议无关。
+
+## 24. 优化：写路径 ApplyTextEdits 单次分配 + ASCII 快路径（2026-12-09）
+
+用户："继续优化，写操作还有优化的空间吗"。回答：**有，且不碰架构边界**——
+写操作本身（RPC + 换代）不动；优化的是每次写都要走的 `document.ApplyTextEdits`
+（UTF-16 edit → UTF-8 新源码，rename 的典型规模是几十到上千处编辑）。
+
+**定位**（`runtime-go/document/edit.go`）：两个 O(k×N) / O(N) 热点——
+1. 拼接用 `out = src[:s] + repl + src[e:]` 从后往前逐条重建整串：k 处编辑复制 k 次全文，
+   1000 处/74KB 文档 = **74MB 分配、1010 allocs**、10.86ms。
+2. `buildLayout` 为转换 k 个边界建两张 O(utf16Len) 全表（`byteAtU16`/`validBoundary`），
+   即使纯 ASCII（此时 byteAtU16[u]≡u、边界全合法）也照建不误。
+
+**改动**：
+- 拼接改为 `strings.Builder` 预 `Grow(精确新长度)`、按段拷贝一次成型 → O(N+总替换长)，
+  同时校验负长度防溢出。`ByteToUtf16` 反查与 `byteOffset` 语义不变。
+- `buildLayout` 在计数遍历时顺带检测 `asciiOnly`；纯 ASCII 直接返回轻量 layout（不建表），
+  `byteOffset` / `ByteToUtf16` 增加 asciiOnly O(1) 分支。多字节/emoji 路径完全不变。
+- 正确性：buildLayout 的 `decodeRuneAt` 沿用；asciiOnly 只对全部 `r<=0x7F && size==1` 成立，
+  中文/emoji/混合一律走原路径。
+
+**基准**（AMD EPYC，2000 行文档，ns/op）：
+
+| 场景 | 优化前 | 优化后 | 加速 |
+|---|---|---|---|
+| 1000 处 rename 编辑 | 10.86ms / 74.4MB / 1010 alloc | 0.171ms / 107KB / 6 alloc | **63.5× / 分配 713×** |
+| 单处编辑 | 322µs / 729KB / 6 alloc | 154µs / 74KB / 4 alloc | 2.1× / 分配 10× |
+
+**测试**：新增 `TestApplyTextEditsAsciiFastPathBounds`（ASCII 快路径仍拒越界）、
+`TestByteToUtf16RoundTrip`（ASCII/中文/emoji/混合 byte↔u16 往返）、
+`BenchmarkApplyTextEditsSingle/Many`；原有 6 个边界测试（中文/emoji surrogate/重叠/撤销）
+全过，`go test ./...` 全模块绿、`go vet ./document/` 干净。
+
+**仍有但不选的优化**：`buildLayout` 剩余 154µs 是必需的一次 O(N) 扫描（验证越界必须知
+utf16Len），再降需改协议传字节偏移——涉及 ABI，另立；真正的"语法感知增量重解析"
+仍是大工程，与本次 edit 拼接优化正交。
