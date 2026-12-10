@@ -329,3 +329,90 @@ TOML 是 bundled 插件，`IElementType` 通过反射从 `org.toml.lang.psi.Toml
 
 回归：`run_bugfix_verify.sh` 18/18、`run_stage3_verify.sh` 10/10、
 `run_compact_bench.sh` 阶段 1 基准零回归、Go document/tree/snapshot/gx 全绿。
+
+## 9. 阶段 4：GX 真实语言接入（2026-12-10）
+
+评审四阶段的最后一阶段。目标：让 GX（languageId=6）真正走通阶段 1-3 的
+原生 PSI 路径，并对照 GX Parser 结果与 PSI 树、验证定义/引用/重命名/补全、
+多文件/跨包/泛型/JSX，与 VS Code LSP 对拍。
+
+### 9.1 缺口定位
+
+GX 语义后端其实早已就绪（`runtime-go/gx/service.go` + `gxserver`，docs/24）：
+gxcore.Parse/Analyze/Query/Workspace 已覆盖定义/引用/重命名/补全/跨包/类型/实现，
+并有 20+ Go 测试。**真正的缺口**：intellij-adapter 的产线装配只有 `TsgoSemanticService`，
+`.gx` 快照打开后 rpc 恒为 NOOP——GX 的统一语义从未接到原生 PSI 路径。
+
+### 9.2 实现：GX 语义后端装配
+
+- `GxSemanticService.kt`（applicationService）：系统属性 `-Drpsi.gx.server/-out`
+  配置时懒启**单个共享 gxserver 进程**（跨文件/跨包 gxcore.Workspace 必须看到所有
+  已打开文档），每 documentId 一个 client 共享 channel，后台预取 tokens/hover，零
+  EDT 阻塞。未配置时 disabled，零副作用。
+- `TcpSemanticRpcClient.openGx`：复用 OPEN_DOCUMENT 协议，额外带 importPath
+  （区分同名包 a/util 与 b/util）。
+- `RemoteFileViewProviderFactory`：按 Snapshot 的 `languageId` 分发后端——
+  GX(6)→GxSemanticService，其余→TsgoSemanticService。`plugin.xml` 注册新服务。
+- `runtime-go/cmd/gxwriter`：用 gxcore.Parse 发布 languageId=6 快照 + AST 期望 JSON。
+
+### 9.3 关键 bug 修复：gxcore 声明锚点乱序导致 PsiBuilder 丢节点
+
+**本阶段发现并修复一个真实的生产 bug**（用户原则：发现问题视为 bug，立即解决）。
+带方法/类型声明的 GX 源码，gxcore AST 的子节点 add 顺序非源码序：
+- 方法：先 add 名字锚点(offset 104)、后 add receiver(offset 94)；
+- 类型：先 add 名字(offset 59)、后 add TYPE_SPEC(offset 54)。
+
+Snapshot 节点表顺序 = PSI 前序 = token 发射序，必须单调不回退。直接按 gxcore
+`ast.Nodes` 顺序发 token 会回退(104→94)，PsiBuilder 丢一个节点 → Snapshot 32 节点
+vs PSI 31 节点，byId 绑定抛异常（评审 P1-2 ABI 契约）。这正是阶段 4
+「对照 GX Parser 结果与 PSI 树」要捕获的问题。
+
+**修复**（`gx/snapshot.go sourcePreorder`）：Snapshot 节点表改用「源码序前序」——
+按子树**最小叶子偏移**排序兄弟节点（不是节点自身 Start：TYPE_SPEC 自身 Start=54
+但子树首叶在 74，必须排在名字锚点 59 之后）。nodeId 由 gxcore FNV 固化、语义边
+按 nodeId，重排只改物理顺序，不改身份/语义——LSP 侧行为完全不变。字节守卫同步
+更新（`TestSnapshotByteGuard`）。回归 `TestStage4SnapshotSourcePreorder` 固化
+「叶子 token 序单调」、`TestStage4DeclNodesPreserved` 固化「声明节点一个不丢」。
+
+### 9.4 对照与对拍实测
+
+| 评审项 | 实测 | 证据 |
+|---|---|---|
+| GX AST ↔ 原生 PSI 树 | 32 节点全部一一对应：nodeId 身份、TYPE_<typeId> 类型、父子结构、前序同构 | `GxAstPsiParityTest` 7 checks ✅ |
+| 定义/引用/重命名/补全 | byId + 位置两条路径均通 | `gx/service_test.go` 8 项 ✅ |
+| 多文件/跨包/同名包/点导入 | 精确边落目标包，不串包 | `gx/gx_test.go` 20 项 ✅ |
+| 泛型/JSX | 结构层非空、Snapshot 发布成功 | `TestStage4GenericAndJsxTree` ✅ |
+| 与 VS Code LSP 对拍 | PSI 出口(gx.Service)与 LSP 出口(gxcore.Query/Workspace 同一门面)逐字段一致 | `TestStage4LspParity` ✅ |
+| 跨包端到端 | 定义/rename 精确落目标包 | `TestStage4CrossPackageEndToEnd` ✅ |
+
+> 说明：PSI 与 VS Code LSP 共用 gxcore 统一核心（Query/Workspace），
+> "对拍"验证两个出口没有偷换按名近似实现——一旦任一出口漂移，测试立即失败。
+
+### 9.5 建树耗时基准（评审建议：完整建树，非纯解析）
+
+`run_fullbuild_bench.sh`：同一份 properties 源码，两种路径完整建树：
+- A 原生 IDEA Parser：SimpleLexerAdapter + SimpleParser + getTreeBuilt；
+- B Go Parser + PsiBuilder：simplelang.Parse → Snapshot → toCompact →
+  buildFromSnapshot（含真实 VirtualFile/provider + byId 绑定校验）。
+
+| 规模 | IDEA 原生 | Go+PsiBuilder | 比值 |
+|---|---|---|---|
+| 100 行(340 节点) | 181 us | 409 us | 2.26x |
+| 1000 行(3400 节点) | 1026 us | 2449 us | 2.39x |
+
+比值含 B 路径额外的 provider 装配 + byId 节点数校验（A 路径无这些），是
+**完整建树**的公平对比。`run_compact_bench.sh` 阶段 1 基准零回归。
+
+### 9.6 诚实边界
+
+- GX 语义由 gxserver 单进程承载：所有 `.gx` 文档共享一个进程是跨包语义的
+  前提；进程崩溃会由 `failedDocs` 隔离，不影响其他语言后端。
+- 生产 IDE 默认未配置 `-Drpsi.gx.server/-out`，GX 快照走 NOOP（结构可用、语义壳）；
+  需显式配置才启用真实 GX 语义——与 tsgo 后端的装配方式一致。
+- 文档关闭到 `GxSemanticService.close/unregister` 的接线不在本阶段范围（钩子已备）。
+- 未做：GX 真实 `.gx` 文件类型注册到 IDEA（`plugin.xml` 仍是单一 RemotePSI 语言 +
+  Snapshot languageId 分发），本阶段聚焦"语义接通 + 结构对拍"这一评审核心。
+
+回归：`run_bugfix_verify.sh` 18/18、`run_stage3_verify.sh` 10/10、
+`run_stage4_verify.sh`（1 平台对拍 + gx/gxserver 43 Go 全绿）、`run_compact_bench.sh` 零回归、
+`go test ./...` 全绿。

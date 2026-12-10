@@ -58,7 +58,9 @@ func TestSnapshotByteGuard(t *testing.T) {
 	sum := sha256.Sum256(data)
 	got := hex.EncodeToString(sum[:])
 	// 由当前 gxcore AST 生成：go test -run TestSnapshotByteGuard -v 读取 SNAPSHOT_SHA256。
-	const want = "32024d085e9922178b01e9d356fa036acc0806d66ba56497ca40d3de9b6b7ab1"
+	// 2026-12-10 阶段4：BuildSnapshotBytes 改为按"子树最小叶子偏移"排序的源码序
+	// 前序（修 gxcore 声明锚点乱序导致 PsiBuilder 丢节点的 ABI bug），字节指纹更新。
+	const want = "4edf51315b49fc2d161c41f051f3fb7699efe767e350bb4670a7ffb708b591ca"
 	if want != "" && got != want {
 		t.Fatalf("snapshot bytes drifted: got %s, want %s", got, want)
 	}
@@ -208,11 +210,17 @@ func TestServiceCrossFileDefinition(t *testing.T) {
 	const uriA, uriB = "file:///cross_a.gx", "file:///cross_b.gx"
 	srcA := "package main\n\ntype T int\n\nfunc helper() T { return 1 }\n"
 	srcB := "package main\n\nfunc use() T { return helper() }\n"
-	if _, err := svc.OpenDocument(uriA, srcA, 1, 9001, 9101); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriB, srcB, 1, 9002, 9102); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriA, srcA, 1, 9001, 9101); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriB, srcB, 1, 9002, 9102); err != nil {
+		t.Fatal(err)
+	}
 	helperCol := strings.Index(strings.Split(srcB, "\n")[2], "helper()") + 2
 	def, err := svc.DefinitionCrossFile(uriB, 2, helperCol)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def == nil || def.URI != uriA || def.Name != "helper" {
 		t.Fatalf("跨文件定义应跳 a.gx helper，得到 %+v", def)
 	}
@@ -224,15 +232,25 @@ func TestServiceCrossFileReferences(t *testing.T) {
 	const uriA, uriB = "file:///cr_a.gx", "file:///cr_b.gx"
 	srcA := "package main\n\nfunc helper() int { return 1 }\n\nfunc aUse() int { return helper() }\n"
 	srcB := "package main\n\nfunc bUse() int { return helper() }\n"
-	if _, err := svc.OpenDocument(uriA, srcA, 1, 9011, 9111); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriB, srcB, 1, 9012, 9112); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriA, srcA, 1, 9011, 9111); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriB, srcB, 1, 9012, 9112); err != nil {
+		t.Fatal(err)
+	}
 	declCol := strings.Index(strings.Split(srcA, "\n")[2], "helper") + 1
 	refs, err := svc.ReferencesCrossFile(uriA, 2, declCol)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var sawA, sawB bool
 	for _, r := range refs {
-		if r.URI == uriA { sawA = true }
-		if r.URI == uriB { sawB = true }
+		if r.URI == uriA {
+			sawA = true
+		}
+		if r.URI == uriB {
+			sawB = true
+		}
 	}
 	if !sawA || !sawB {
 		t.Fatalf("跨文件引用应含 a.gx 与 b.gx，得到 %+v", refs)
@@ -245,16 +263,28 @@ func TestServiceCrossFileRename(t *testing.T) {
 	const uriA, uriB = "file:///rn_a.gx", "file:///rn_b.gx"
 	srcA := "package main\n\nfunc helper() int { return 1 }\n"
 	srcB := "package main\n\nfunc use() int { return helper() }\n"
-	if _, err := svc.OpenDocument(uriA, srcA, 1, 9021, 9121); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriB, srcB, 1, 9022, 9122); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriA, srcA, 1, 9021, 9121); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriB, srcB, 1, 9022, 9122); err != nil {
+		t.Fatal(err)
+	}
 	declCol := strings.Index(strings.Split(srcA, "\n")[2], "helper") + 1
 	edits, err := svc.RenameCrossFile(uriA, 2, declCol, "assist")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var sawA, sawB bool
 	for _, e := range edits {
-		if e.URI == uriA { sawA = true }
-		if e.URI == uriB { sawB = true }
-		if e.Replacement != "assist" { t.Fatalf("replacement = %q", e.Replacement) }
+		if e.URI == uriA {
+			sawA = true
+		}
+		if e.URI == uriB {
+			sawB = true
+		}
+		if e.Replacement != "assist" {
+			t.Fatalf("replacement = %q", e.Replacement)
+		}
 		if e.EndUtf16-e.StartUtf16 != uint32(len("helper")) {
 			t.Fatalf("edit 区间应恰为 helper 长度 6，得到 %d", e.EndUtf16-e.StartUtf16)
 		}
@@ -271,11 +301,17 @@ func TestServiceCrossPackageDefinition(t *testing.T) {
 	const uriPkg, uriApp = "file:///xp_foo.gx", "file:///app_pkg.gx"
 	srcPkg := "package foo\n\npub func doFoo() {}\n"
 	srcApp := "package app\n\nimport myfoo \"mod.com/foo\"\n\nfunc run() {\n    myfoo.doFoo()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9201, 9301); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9202, 9302); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9201, 9301); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9202, 9302); err != nil {
+		t.Fatal(err)
+	}
 	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
 	def, err := svc.DefinitionCrossFile(uriApp, 5, col)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def == nil || def.URI != uriPkg || def.Name != "doFoo" {
 		t.Fatalf("跨包定义应跳 foo.gx doFoo，得到 %+v", def)
 	}
@@ -287,16 +323,28 @@ func TestServiceCrossPackageRename(t *testing.T) {
 	const uriPkg, uriApp = "file:///xr_foo.gx", "file:///app_rn.gx"
 	srcPkg := "package foo\n\npub func doFoo() {}\n"
 	srcApp := "package app\n\nimport myfoo \"mod.com/foo\"\n\nfunc run() {\n    myfoo.doFoo()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9211, 9311); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9212, 9312); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9211, 9311); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9212, 9312); err != nil {
+		t.Fatal(err)
+	}
 	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
 	edits, err := svc.RenameCrossFile(uriApp, 5, col, "doWork")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var sawPkg, sawApp bool
 	for _, e := range edits {
-		if e.URI == uriPkg { sawPkg = true }
-		if e.URI == uriApp { sawApp = true }
-		if e.Replacement != "doWork" { t.Fatalf("replacement = %q", e.Replacement) }
+		if e.URI == uriPkg {
+			sawPkg = true
+		}
+		if e.URI == uriApp {
+			sawApp = true
+		}
+		if e.Replacement != "doWork" {
+			t.Fatalf("replacement = %q", e.Replacement)
+		}
 	}
 	if !sawPkg || !sawApp {
 		t.Fatalf("跨包 rename 应含 foo.gx 与 app.gx，得到 %+v", edits)
@@ -310,11 +358,17 @@ func TestServiceDotImportDefinition(t *testing.T) {
 	const uriPkg, uriApp = "file:///dot_foo.gx", "file:///dot_app.gx"
 	srcPkg := "package foo\n\npub func doFoo() {}\n"
 	srcApp := "package app\n\nimport . \"mod.com/foo\"\n\nfunc run() {\n    doFoo()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9221, 9321); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9222, 9322); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9221, 9321); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9222, 9322); err != nil {
+		t.Fatal(err)
+	}
 	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
 	def, err := svc.DefinitionCrossFile(uriApp, 5, col)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def == nil || def.URI != uriPkg || def.Name != "doFoo" {
 		t.Fatalf("点导入裸名定义应跳 foo.gx doFoo，得到 %+v", def)
 	}
@@ -326,16 +380,28 @@ func TestServiceDotImportRename(t *testing.T) {
 	const uriPkg, uriApp = "file:///dot_rn_foo.gx", "file:///dot_rn_app.gx"
 	srcPkg := "package foo\n\npub func doFoo() {}\n"
 	srcApp := "package app\n\nimport . \"mod.com/foo\"\n\nfunc run() {\n    doFoo()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9231, 9331); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9232, 9332); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9231, 9331); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9232, 9332); err != nil {
+		t.Fatal(err)
+	}
 	col := strings.Index(strings.Split(srcApp, "\n")[5], "doFoo")
 	edits, err := svc.RenameCrossFile(uriApp, 5, col, "doWork")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var sawPkg, sawApp bool
 	for _, e := range edits {
-		if e.URI == uriPkg { sawPkg = true }
-		if e.URI == uriApp { sawApp = true }
-		if e.Replacement != "doWork" { t.Fatalf("replacement = %q", e.Replacement) }
+		if e.URI == uriPkg {
+			sawPkg = true
+		}
+		if e.URI == uriApp {
+			sawApp = true
+		}
+		if e.Replacement != "doWork" {
+			t.Fatalf("replacement = %q", e.Replacement)
+		}
 	}
 	if !sawPkg || !sawApp {
 		t.Fatalf("点导入 rename 应含 foo.gx 声明与 app.gx 裸名，得到 %+v", edits)
@@ -349,11 +415,17 @@ func TestServiceCrossPackageMethodDefinition(t *testing.T) {
 	const uriPkg, uriApp = "file:///ml_foo.gx", "file:///ml_app.gx"
 	srcPkg := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n"
 	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\nfunc makeThing() f.Thing { return 1 }\n\nfunc run() {\n    t := makeThing()\n    t.DoWork()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9241, 9341); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9242, 9342); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9241, 9341); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9242, 9342); err != nil {
+		t.Fatal(err)
+	}
 	col := strings.Index(strings.Split(srcApp, "\n")[8], "DoWork")
 	def, err := svc.DefinitionCrossFile(uriApp, 8, col)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def == nil || def.URI != uriPkg || def.Name != "DoWork" {
 		t.Fatalf("跨包方法定义应跳 foo.gx DoWork，得到 %+v", def)
 	}
@@ -365,16 +437,28 @@ func TestServiceCrossPackageMethodRename(t *testing.T) {
 	const uriPkg, uriApp = "file:///ml_rn_foo.gx", "file:///ml_rn_app.gx"
 	srcPkg := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n"
 	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\nfunc makeThing() f.Thing { return 1 }\n\nfunc run() {\n    t := makeThing()\n    t.DoWork()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9251, 9351); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9252, 9352); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9251, 9351); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9252, 9352); err != nil {
+		t.Fatal(err)
+	}
 	col := strings.Index(strings.Split(srcApp, "\n")[8], "DoWork")
 	edits, err := svc.RenameCrossFile(uriApp, 8, col, "doWork")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	var sawPkg, sawApp bool
 	for _, e := range edits {
-		if e.URI == uriPkg { sawPkg = true }
-		if e.URI == uriApp { sawApp = true }
-		if e.Replacement != "doWork" { t.Fatalf("replacement = %q", e.Replacement) }
+		if e.URI == uriPkg {
+			sawPkg = true
+		}
+		if e.URI == uriApp {
+			sawApp = true
+		}
+		if e.Replacement != "doWork" {
+			t.Fatalf("replacement = %q", e.Replacement)
+		}
 	}
 	if !sawPkg || !sawApp {
 		t.Fatalf("跨包方法 rename 应含声明与调用点，得到 %+v", edits)
@@ -387,11 +471,17 @@ func TestServiceTypeDefinitionCrossPackage(t *testing.T) {
 	const uriPkg, uriApp = "file:///td_foo.gx", "file:///td_app.gx"
 	srcPkg := "package foo\n\npub type Thing int\n"
 	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\nfunc run() {\n    var t f.Thing\n    t.DoWork()\n}\n"
-	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9261, 9361); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9262, 9362); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriPkg, srcPkg, 1, 9261, 9361); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9262, 9362); err != nil {
+		t.Fatal(err)
+	}
 	line := strings.Split(srcApp, "\n")[5]
 	def, err := svc.TypeDefinitionCrossFile(uriApp, 5, strings.Index(line, "t f.Thing"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def == nil || def.URI != uriPkg || def.Name != "Thing" {
 		t.Fatalf("PSI typeDefinition 应跳 foo.gx Thing，得到 %+v", def)
 	}
@@ -401,12 +491,18 @@ func TestServiceImplementations(t *testing.T) {
 	svc := NewService(t.TempDir())
 	const uri = "file:///impl_svc.gx"
 	src := "package foo\n\npub type Worker interface {\n    pub work()\n}\n\npub type A int\npub func (a A) work() {}\n\npub type B int\npub func (b B) work() {}\n"
-	if _, err := svc.OpenDocument(uri, src, 1, 9271, 9371); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uri, src, 1, 9271, 9371); err != nil {
+		t.Fatal(err)
+	}
 	line := strings.Split(src, "\n")[2]
 	impls, err := svc.ImplementationsCrossFile(uri, 2, strings.Index(line, "Worker"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	names := map[string]bool{}
-	for _, d := range impls { names[d.Name] = true }
+	for _, d := range impls {
+		names[d.Name] = true
+	}
 	if !names["A"] || !names["B"] {
 		t.Fatalf("PSI implementation 应含 A、B，得到 %+v", impls)
 	}
@@ -418,18 +514,26 @@ func TestServiceAliasAndChainDefinition(t *testing.T) {
 	const uriFoo, uriApp = "file:///ac_foo.gx", "file:///ac_app.gx"
 	srcFoo := "package foo\n\npub type Thing int\n\npub func (t Thing) DoWork() {}\n"
 	srcApp := "package app\n\nimport f \"mod.com/foo\"\n\ntype MyThing = f.Thing\n\ntype Box struct {\n    inner f.Thing\n}\n\nfunc run() {\n    var a MyThing\n    a.DoWork()\n    var b Box\n    b.inner.DoWork()\n}\n"
-	if _, err := svc.OpenDocument(uriFoo, srcFoo, 1, 9281, 9381); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9282, 9382); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriFoo, srcFoo, 1, 9281, 9381); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9282, 9382); err != nil {
+		t.Fatal(err)
+	}
 	lines := strings.Split(srcApp, "\n")
 	// alias a.DoWork() 在 line12
 	def1, err := svc.DefinitionCrossFile(uriApp, 12, strings.Index(lines[12], "DoWork"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def1 == nil || def1.Name != "DoWork" || def1.URI != uriFoo {
 		t.Fatalf("别名方法定义应跳 foo.gx DoWork，得到 %+v", def1)
 	}
 	// 字段链 b.inner.DoWork() 在 line14
 	def2, err := svc.DefinitionCrossFile(uriApp, 14, strings.Index(lines[14], "DoWork"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if def2 == nil || def2.Name != "DoWork" || def2.URI != uriFoo {
 		t.Fatalf("字段链方法定义应跳 foo.gx DoWork，得到 %+v", def2)
 	}
@@ -487,15 +591,25 @@ func TestServiceSamePackageSeparated(t *testing.T) {
 	const uriA, uriB, uriApp = "file:///sp_a.gx", "file:///sp_b.gx", "file:///sp_app.gx"
 	srcUtil := "package util\n\npub func Help() {}\n"
 	srcApp := "package app\n\nimport au \"mod.com/a/util\"\nimport bu \"mod.com/b/util\"\n\nfunc run() {\n    au.Help()\n    bu.Help()\n}\n"
-	if _, err := svc.OpenDocument(uriA, srcUtil, 1, 9301, 9401, "mod.com/a/util"); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriB, srcUtil, 1, 9302, 9402, "mod.com/b/util"); err != nil { t.Fatal(err) }
-	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9303, 9403); err != nil { t.Fatal(err) }
+	if _, err := svc.OpenDocument(uriA, srcUtil, 1, 9301, 9401, "mod.com/a/util"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriB, srcUtil, 1, 9302, 9402, "mod.com/b/util"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.OpenDocument(uriApp, srcApp, 1, 9303, 9403); err != nil {
+		t.Fatal(err)
+	}
 	lines := strings.Split(srcApp, "\n")
 	// au.Help() 在 line6，bu.Help() 在 line7。
 	defA, err := svc.DefinitionCrossFile(uriApp, 6, strings.Index(lines[6], "Help"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	defB, err := svc.DefinitionCrossFile(uriApp, 7, strings.Index(lines[7], "Help"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if defA == nil || defA.URI != uriA {
 		t.Fatalf("au.Help 应跳 a/util，得到 %+v", defA)
 	}

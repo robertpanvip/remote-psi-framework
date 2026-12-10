@@ -42,6 +42,10 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
     /** 快照根目录：系统属性 rpsi.snapshot.dir 可覆盖，默认 /dev/shm/remotepsi。 */
     private static final String SNAPSHOT_DIR_PROP = "rpsi.snapshot.dir";
     private static final String DEFAULT_SNAPSHOT_DIR = "/dev/shm/remotepsi";
+    /** GX 在 ABI v2 Header 的 languageId（与 runtime-go/gx.LanguageIDGX 一致）。 */
+    private static final int LANGUAGE_ID_GX = 6;
+    /** GX 工作区根路径：用于从文件 URI 推导 importPath（区分同名包）；可选。 */
+    private static final String GX_ROOT_PROP = "rpsi.gx.root";
 
     @Override
     public FileViewProvider createFileViewProvider(@NotNull VirtualFile file,
@@ -126,19 +130,51 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
             return null;
         }
 
-        // 生产语义装配：若配置了 tsgo 后端，注入真实 rpc 并后台预取（hover/tokens/诊断），
-        // 使 IDE 的 hover/补全/诊断/语义高亮拿到真实 quickInfo；未配置时保持 NOOP 零副作用。
+        // 生产语义装配：按 Snapshot 的 languageId 分发后端（评审阶段 4：GX 真实语言接入）。
+        //   languageId=6 → GX（gxserver + gox-core 统一核心）
+        //   其它        → tsgo（tsgoserver + LSP），保持既有行为
+        // 未配置对应后端时 rpc 保持 NOOP，零副作用。
         SemanticRpcClient rpc = SemanticRpcClient.NOOP;
-        TsgoSemanticService tsgo = TsgoSemanticService.getInstance();
-        if (tsgo.getEnabled()) {
-            SemanticRpcClient real = tsgo.rpc(documentId);
-            if (real != null) {
-                rpc = real;
-                String uri = file.getUrl();
-                tsgo.ensureOpenAndPrefetch(documentId, uri, reader.sourceText().toString(),
-                        reader.snapshotId, reader.documentVersion);
+        String uri = file.getUrl();
+        String source = reader.sourceText().toString();
+        if (reader.languageId == LANGUAGE_ID_GX) {
+            GxSemanticService gx = GxSemanticService.getInstance();
+            if (gx.getEnabled()) {
+                SemanticRpcClient real = gx.rpc(documentId);
+                if (real != null) {
+                    rpc = real;
+                    gx.ensureOpenAndPrefetch(documentId, uri, source,
+                            reader.snapshotId, reader.documentVersion, importPathOf(file));
+                }
+            }
+        } else {
+            TsgoSemanticService tsgo = TsgoSemanticService.getInstance();
+            if (tsgo.getEnabled()) {
+                SemanticRpcClient real = tsgo.rpc(documentId);
+                if (real != null) {
+                    rpc = real;
+                    tsgo.ensureOpenAndPrefetch(documentId, uri, source,
+                            reader.snapshotId, reader.documentVersion);
+                }
             }
         }
         return RemotePsiBridge.get(project).bind(file, reader, rpc);
+    }
+
+    /**
+     * 从 GX 工作区根路径推导文件 importPath（相对根、以 / 分隔、去掉扩展名）。
+     * 未配置 rpsi.gx.root 或文件不在根下时返回空串（gxserver 用 URI 兜底，单包场景无误）。
+     */
+    private static String importPathOf(VirtualFile file) {
+        String root = System.getProperty(GX_ROOT_PROP);
+        if (root == null || root.isEmpty()) return "";
+        String path = file.getPath();
+        String normRoot = root.endsWith("/") ? root : root + "/";
+        int idx = path.indexOf(normRoot);
+        if (idx < 0) return "";
+        String rel = path.substring(idx + normRoot.length()).replace('\\', '/');
+        int dot = rel.lastIndexOf('.');
+        if (dot > 0) rel = rel.substring(0, dot);
+        return rel;
     }
 }

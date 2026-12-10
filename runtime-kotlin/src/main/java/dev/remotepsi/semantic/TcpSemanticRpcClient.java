@@ -130,6 +130,34 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         invalidateProjection(); // 换代：旧投影作废
     }
 
+    /**
+     * 打开一个 GX 文档（languageId=6，gox-core 统一语义）。
+     *
+     * <p>协议与 {@link #openTsgo} 相同（OPEN_DOCUMENT），额外携带 importPath 用于
+     * gxserver 区分同名包（a/util 与 b/util）——跨文件/跨包语义由同一个 gxserver
+     * 进程内的 gxcore.Workspace 拼接，因此多个 GX 文档共享同一 channel。
+     */
+    public void openGx(String uri, String source, long snapshotId, long version, String importPath) throws IOException {
+        String req = (importPath != null && !importPath.isEmpty())
+                ? Json.cmd("OPEN_DOCUMENT",
+                    "uri", uri, "text", source,
+                    "documentId", documentId,
+                    "snapshotId", java.lang.Long.toUnsignedString(snapshotId),
+                    "version", version, "importPath", importPath)
+                : Json.cmd("OPEN_DOCUMENT",
+                    "uri", uri, "text", source,
+                    "documentId", documentId,
+                    "snapshotId", java.lang.Long.toUnsignedString(snapshotId),
+                    "version", version);
+        Map<String, Object> r = channel.call(req);
+        if (!Json.asBool(r.get("ok"))) throw new IOException("OPEN_DOCUMENT(gx) failed: " + r.get("error"));
+        this.uri = uri;
+        this.snapshotId = snapshotId;
+        this.version = version;
+        invalidateSemanticCaches();
+        invalidateProjection();
+    }
+
     /** 当前 tsgo 桥接文档 URI（未设置返回 null）。 */
     public String tsgoUri() { return uri; }
 

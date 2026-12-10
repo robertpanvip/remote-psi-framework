@@ -40,4 +40,8 @@
          懒启 tsgoserver + TcpSemanticRpcClient，让 hover/诊断/补全/语义高亮走真实 LSP；
          未配置时 disabled，FileViewProvider 仍绑 NOOP，零副作用。 -->
     <applicationService serviceImplementation="dev.remotepsi.psi.TsgoSemanticService"/>
+    <!-- GX 语义装配（阶段 4）：系统属性 -Drpsi.gx.server/-out 配置时，懒启单个
+         gxserver（gxcore 统一语义）+ TcpSemanticRpcClient，按 Snapshot.languageId=6
+         注入，让 .gx 的 hover/补全/定义/引用/重命名/跨包走 gx-core；未配置时 disabled。 -->
+    <applicationService serviceImplementation="dev.remotepsi.psi.GxSemanticService"/>
 </idea-plugin>
