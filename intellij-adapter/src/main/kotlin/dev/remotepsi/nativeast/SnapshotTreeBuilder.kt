@@ -5,29 +5,167 @@
 //     name（标识符文本）、UTF-16 偏移；
 //   - ParentID → 父子关系，紧凑数组下标 → 兄弟顺序。
 //
-// 本转换器前序遍历节点表，生成与 emitbuild 等价的 BuildProtocol（SRC/TOK/EVT）：
-//   - 复合节点（!FLAG_LEAF）→ START(typeName) ... END(typeName)
-//   - 叶子节点（FLAG_LEAF）→ 一条 TOK + 一条 ADV
-// typeName 用 "TYPE_<typeId>" 稳定编码——Kotlin 侧零语言语义，语义分类由 Go 侧
-// 按数字 typeId 经 byId 的 findChildrenOfTypeById 完成（换语言只改 Go 发射端）。
-//
-// 这复用了阶段 1 的通用 PsiBuilder 链路（RemoteElementTypes/Parser/Lexer），
-// 唯一变化是协议来源从 emitbuild 文本换成 Snapshot 节点表——Go 侧零改动。
+// 两条输出路径：
+//   - toCompact（生产）：直接物化为 primitive 数组 + elementType 池，零中间对象；
+//   - toProtocol（兼容/对比）：旧的 ArrayList<ProtocolToken>/ArrayList<BuildEvent> 对象集合。
+// 两者前序遍历顺序、树结构、id 分配完全一致（toCompact 的池下标与 toProtocol 的
+// "TYPE_<id>" 名字一一对应，RemoteElementTypes 按名字缓存同一实例）。
 package dev.remotepsi.nativeast
 
+import com.intellij.psi.tree.IElementType
 import dev.remotepsi.reader.SnapshotReader
-import java.util.Base64
+import java.util.HashSet
 
 object SnapshotTreeBuilder {
 
-    /** 协议中的叶子 token（elementType 由 typeId 名解析）。 */
-    private data class Tok(val type: com.intellij.psi.tree.IElementType, val start: Int, val end: Int)
+    private val K_START = EventKind.START.ordinal.toByte()
+    private val K_ADV = EventKind.ADV.ordinal.toByte()
+    private val K_END = EventKind.END.ordinal.toByte()
+
+    /** 可增长 Int 数组（primitive，避免 ArrayList<Int> 的 boxing）。 */
+    private class IntStack(initial: Int = 128) {
+        var a = IntArray(initial)
+        var n = 0
+        fun add(v: Int) {
+            if (n == a.size) a = a.copyOf(a.size * 2)
+            a[n++] = v
+        }
+        fun trim(): IntArray = a.copyOf(n)
+    }
+
+    /** 可增长 ByteArray（事件 kind）。 */
+    private class ByteStack(initial: Int = 128) {
+        var a = ByteArray(initial)
+        var n = 0
+        fun add(v: Byte) {
+            if (n == a.size) a = a.copyOf(a.size * 2)
+            a[n++] = v
+        }
+        fun trim(): ByteArray = a.copyOf(n)
+    }
+
+    /** 显式遍历栈（Long）：替代递归 emit，超深嵌套不依赖 JVM 调用栈。 */
+    private class LongStack(initial: Int = 64) {
+        var a = LongArray(initial)
+        var n = 0
+        fun push(v: Long) {
+            if (n == a.size) a = a.copyOf(a.size * 2)
+            a[n++] = v
+        }
+        fun pop(): Long = a[--n]
+        fun isNotEmpty(): Boolean = n > 0
+    }
+
+    /** typeId → 池下标映射扩容；新区间填 -1（0 是合法池下标，不能用作「未映射」哨兵）。 */
+    private fun grow(map: IntArray, need: Int): IntArray {
+        var cap = map.size
+        while (cap <= need) cap *= 2
+        val out = IntArray(cap) { -1 }
+        System.arraycopy(map, 0, out, 0, map.size)
+        return out
+    }
 
     /**
-     * 从 Snapshot 节点表构造完整 BuildProtocol。
+     * 低分配生产路径：Snapshot 节点表 → 紧凑 primitive 协议。
      *
-     * 前序遍历按 Snapshot 的 firstChildIndex/nextSiblingIndex 链进行——与影子 PSI
-     * 的 AST 前序完全一致，保证 id 分配顺序稳定。
+     * 与旧 toProtocol 的关键差异（消除分配热点）：
+     *   - seen 集全树共享一份（旧实现每复合节点 new HashSet，几十万节点=几十万 HashSet）；
+     *   - typeId → IElementType 池化（旧实现每节点拼 "TYPE_<id>" 字符串）；
+     *   - 每节点仅调用一次 nodeAt（旧实现递归 + 兄弟链各一次，NodeView 每次 new）；
+     *   - 不创建 ProtocolToken / BuildEvent 对象，直接填 primitive 数组。
+     */
+    @JvmStatic
+    fun toCompact(reader: SnapshotReader): CompactBuildProtocol {
+        val count = reader.nodeTableCount
+        require(count <= Int.MAX_VALUE) { "node table too large for primitive seen array: $count" }
+        val rootIndex = reader.rootNodeIndex
+        if (rootIndex < 0 || rootIndex >= count) {
+            throw IllegalStateException("invalid root index: $rootIndex")
+        }
+
+        val tokType = IntStack()
+        val tokStart = IntStack()
+        val tokEnd = IntStack()
+        val evtKind = ByteStack()
+        val evtType = IntStack()
+
+        val pool = ArrayList<IElementType>()
+        var tokMap = IntArray(64) { -1 }
+        var compMap = IntArray(64) { -1 }
+
+        fun tokenIdx(typeId: Int): Int {
+            if (typeId < 0) return 0 // 防御：typeId 应非负
+            if (typeId >= tokMap.size) tokMap = grow(tokMap, typeId)
+            var idx = tokMap[typeId]
+            if (idx < 0) {
+                idx = pool.size
+                pool.add(RemoteElementTypes.token("TYPE_$typeId"))
+                tokMap[typeId] = idx
+            }
+            return idx
+        }
+
+        fun compIdx(typeId: Int): Int {
+            if (typeId < 0) return 0
+            if (typeId >= compMap.size) compMap = grow(compMap, typeId)
+            var idx = compMap[typeId]
+            if (idx < 0) {
+                idx = pool.size
+                pool.add(RemoteElementTypes.composite("TYPE_$typeId"))
+                compMap[typeId] = idx
+            }
+            return idx
+        }
+
+        // seen 用 primitive BooleanArray（下标即节点 index）：零 boxing、零 HashSet entry，
+        // 全树共享一份。既防御兄弟链成环，也避免每节点新建集合 / new NodeView。
+        val seen = BooleanArray(count.toInt())
+
+        // 显式栈迭代前序遍历（等价递归 emit，但不吃 JVM 调用栈）。
+        // 栈里存"已发 START、待发 END"的复合节点；cur 为当前待访问节点。
+        val stack = LongStack()
+        var cur = rootIndex
+        while (cur != SnapshotReader.INVALID_INDEX && cur >= 0 && cur < count || stack.isNotEmpty()) {
+            if (cur == SnapshotReader.INVALID_INDEX || cur < 0 || cur >= count) {
+                // 当前分支结束：弹出最近复合节点，发 END，转其下一个兄弟。
+                val parent = stack.pop()
+                val p = compIdx(reader.typeIdAt(parent))
+                evtKind.add(K_END); evtType.add(p)
+                cur = reader.nextSiblingAt(parent)
+                continue
+            }
+            val idx = cur.toInt()
+            val nextSibling = reader.nextSiblingAt(cur)
+            if (seen[idx]) { cur = nextSibling; continue } // 环/重复防御
+            seen[idx] = true
+            if (!reader.validAt(cur)) { cur = nextSibling; continue }
+
+            val typeId = reader.typeIdAt(cur)
+            val start = reader.startUtf16At(cur)
+            val end = reader.endUtf16At(cur)
+            if ((reader.flagsAt(cur) and SnapshotReader.FLAG_LEAF) != 0) {
+                val p = tokenIdx(typeId)
+                tokType.add(p); tokStart.add(start); tokEnd.add(end)
+                evtKind.add(K_ADV); evtType.add(p)
+                cur = nextSibling
+            } else {
+                val p = compIdx(typeId)
+                evtKind.add(K_START); evtType.add(p)
+                stack.push(cur)
+                cur = reader.firstChildAt(cur)
+            }
+        }
+        return CompactBuildProtocol(
+            reader.sourceText().toString(),
+            tokType.trim(), tokStart.trim(), tokEnd.trim(),
+            evtKind.trim(), evtType.trim(),
+            pool.toTypedArray()
+        )
+    }
+
+    /**
+     * 兼容路径（对比基准用）：从 Snapshot 节点表构造旧的 BuildProtocol 对象集合。
+     * 逻辑与历史版本一致，保留供 toCompact 做等价性对拍。
      */
     @JvmStatic
     fun toProtocol(reader: SnapshotReader): BuildProtocol {
@@ -40,12 +178,10 @@ object SnapshotTreeBuilder {
             throw IllegalStateException("invalid root index: $rootIndex")
         }
         emitNode(reader, rootIndex, tokens, events)
-
-        // 用私有构造器构造 BuildProtocol（源码 + token 流 + 事件流）。
         return BuildProtocol.create(src, tokens, events)
     }
 
-    /** 前序发射一个节点及其子树。 */
+    /** 前序发射一个节点及其子树（兼容路径）。 */
     private fun emitNode(
         reader: SnapshotReader,
         index: Long,
@@ -60,13 +196,11 @@ object SnapshotTreeBuilder {
         val isLeaf = (node.flags() and SnapshotReader.FLAG_LEAF) != 0
 
         if (isLeaf) {
-            // 叶子 token：注册一条 TOK（供 Lexer），并发一条 ADV 事件。
             tokens.add(ProtocolToken(RemoteElementTypes.token(typeName), start, end))
             events.add(BuildEvent(EventKind.ADV, typeName, start, end))
             return
         }
 
-        // 复合节点：START → 递归孩子 → END。
         events.add(BuildEvent(EventKind.START, typeName, start, end))
         var child = node.firstChildIndex()
         val seen = HashSet<Long>()

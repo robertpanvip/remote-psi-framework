@@ -1,8 +1,7 @@
-// 通用 Lexer：消费 Go 协议的 TOK 流。
+// 通用 Lexer：消费 Go 协议的 TOK 流（PsiBuilderFactoryImpl 接受任意 Lexer）。
 //
-// 与 test 版 RemoteTokenLexer 等价，但用通用 ProtocolToken（elementType 由名字动态解析），
-// 不依赖任何具体语言类型。PsiBuilderFactoryImpl 接受任意 Lexer 实现，因此 Kotlin 侧
-// 完全不执行词法逻辑——token 由 Go/Rust 语言服务提供。
+// 数据源抽象为 TokenSource：文本协议走 ListTokenSource，生产 Snapshot 走
+// CompactTokenSource。Kotlin 侧完全不执行词法逻辑——token 由 Go/Rust 语言服务提供。
 package dev.remotepsi.nativeast
 
 import com.intellij.lexer.Lexer
@@ -10,9 +9,10 @@ import com.intellij.lexer.LexerPosition
 import com.intellij.psi.tree.IElementType
 import org.jetbrains.annotations.NotNull
 
-class ProtocolTokenLexer(
-    @JvmField val protocolTokens: List<ProtocolToken>
-) : Lexer() {
+class ProtocolTokenLexer(private val source: TokenSource) : Lexer() {
+    /** 文本协议兼容构造器（调试/测试路径）。 */
+    constructor(tokens: List<ProtocolToken>) : this(ListTokenSource(tokens))
+
     private var buffer: CharSequence = ""
     private var index = -1
 
@@ -27,20 +27,23 @@ class ProtocolTokenLexer(
     /** EOF 的规范位置：缓冲区末尾。空 token 流与消费完后都归一到此值。 */
     private fun eofOffset(): Int = buffer.length
 
+    /** 当前是否在有效 token 上（index=-1 未 start、index=size EOF 都归一到 EOF）。 */
+    private fun inBounds(): Boolean = index >= 0 && index < source.size
+
     override fun getTokenType(): IElementType? =
-        protocolTokens.getOrNull(index)?.type
+        if (inBounds()) source.typeAt(index) else null
 
     override fun getTokenStart(): Int =
-        protocolTokens.getOrNull(index)?.start ?: eofOffset()
+        if (inBounds()) source.startAt(index) else eofOffset()
 
     override fun getTokenEnd(): Int =
-        protocolTokens.getOrNull(index)?.end ?: eofOffset()
+        if (inBounds()) source.endAt(index) else eofOffset()
 
     override fun advance() { index++ }
 
     override fun getCurrentPosition(): LexerPosition {
         // 与 getTokenStart 同源：EOF 时用 buffer.length 而非 0，避免 restore 误回到开头。
-        val off = protocolTokens.getOrNull(index)?.start ?: eofOffset()
+        val off = if (inBounds()) source.startAt(index) else eofOffset()
         return object : LexerPosition {
             override fun getOffset(): Int = off
             override fun getState(): Int = 0
@@ -48,10 +51,14 @@ class ProtocolTokenLexer(
     }
 
     override fun restore(@NotNull position: LexerPosition) {
-        if (protocolTokens.isEmpty()) { index = 0; return }
+        val n = source.size
+        if (n == 0) { index = 0; return }
         // 按 offset 对齐 token 起点；重复偏移取第一个，EOF 偏移（buffer.length）落空则置于末尾。
-        val found = protocolTokens.indexOfFirst { it.start == position.offset }
-        index = if (found >= 0) found else protocolTokens.size
+        var found = -1
+        for (i in 0 until n) {
+            if (source.startAt(i) == position.offset) { found = i; break }
+        }
+        index = if (found >= 0) found else n
     }
 
     override fun getBufferSequence(): CharSequence = buffer

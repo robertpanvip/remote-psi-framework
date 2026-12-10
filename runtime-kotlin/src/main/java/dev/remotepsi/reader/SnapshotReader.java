@@ -319,13 +319,20 @@ public final class SnapshotReader implements AutoCloseable {
     /** 包内只读访问（SnapshotValidator 校验用）。 */
     byte[] readBytesPublic(long off, int len) { return readBytes(off, len); }
 
+    // 注意：边界检查必须惰性拼接错误消息。写成 check(cond, "..." + off) 会让 Java
+    // 每次调用都 eager 构造字符串（即使从未越界），在批量遍历热路径上产生海量短命
+    // StringBuilder/String。与 checkRawRange 保持一致——只在真正越界时拼接。
     private long readLong(long off) {
-        check(off >= 0 && off + 8 <= totalSize, "long read OOB @ " + off);
+        if (off < 0 || off + 8 > totalSize) {
+            throw new InvalidSnapshotException("long read OOB @ " + off);
+        }
         return rawLong(off);
     }
 
     private int readInt(long off) {
-        check(off >= 0 && off + 4 <= totalSize, "int read OOB @ " + off);
+        if (off < 0 || off + 4 > totalSize) {
+            throw new InvalidSnapshotException("int read OOB @ " + off);
+        }
         return rawInt(off);
     }
 
@@ -368,9 +375,31 @@ public final class SnapshotReader implements AutoCloseable {
     }
 
     public NodeView nodeAt(long index) {
-        check(index >= 0 && index < nodeTableCount, "node index out of bounds: " + index);
+        if (index < 0 || index >= nodeTableCount) {
+            throw new InvalidSnapshotException("node index out of bounds: " + index);
+        }
         return new NodeView(this, index);
     }
+
+    // ---- 热路径直读（低分配建树用）----
+    // NodeView 每次 nodeAt() 都 new 一个对象；批量遍历场景（Snapshot → Native AST）
+    // 每节点都会分配一个短命 NodeView。以下方法直接读 mmap，零对象分配，语义与
+    // NodeView 同名 getter 完全一致。调用方负责 index 边界（越界会读到相邻记录）。
+
+    /** 与 NodeView.isValid() 同语义，但不分配 NodeView。 */
+    public boolean validAt(long index) {
+        if (!isAlive()) return false;
+        if (index < 0 || index >= nodeTableCount) return false;
+        long p = readLong(nodeTableOffset + index * NODE_RECORD_SIZE + 16);
+        return p == INVALID_INDEX || (p != index && p >= 0 && p < nodeTableCount);
+    }
+
+    public int typeIdAt(long index) { return readInt(nodeTableOffset + index * NODE_RECORD_SIZE + 8); }
+    public int flagsAt(long index) { return readInt(nodeTableOffset + index * NODE_RECORD_SIZE + 12); }
+    public long firstChildAt(long index) { return readLong(nodeTableOffset + index * NODE_RECORD_SIZE + 24); }
+    public long nextSiblingAt(long index) { return readLong(nodeTableOffset + index * NODE_RECORD_SIZE + 32); }
+    public int startUtf16At(long index) { return readInt(nodeTableOffset + index * NODE_RECORD_SIZE + 40); }
+    public int endUtf16At(long index) { return readInt(nodeTableOffset + index * NODE_RECORD_SIZE + 44); }
 
     public NodeView root() { return nodeAt(rootNodeIndex); }
 
