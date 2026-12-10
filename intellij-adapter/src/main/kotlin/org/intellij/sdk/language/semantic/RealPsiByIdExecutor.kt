@@ -54,11 +54,23 @@ class RealPsiByIdExecutor @JvmOverloads constructor(
         )
         val n = reg.size()
         // 前序同构前提：Snapshot 节点表前序 index i 与 PSI AST 前序 i 一一对应。
-        // 若节点数不符（PsiBuilder 插入/合并节点）则安全降级为 index 恒等，绝不错位绑定 nodeId。
+        // 生产路径（reader != null）节点数不符 = 跨语言 ABI 契约被破坏：Go 发稳定
+        // nodeId、Kotlin 却用前序 index，查询会静默落到错误节点——必须显式失败，
+        // 并记录 SnapshotID/版本/数量/首个差异，绝不再静默降级（评审 P1-2）。
+        // 测试/协议路径（reader == null）无 Snapshot 身份可绑定，保留 index 恒等。
         val snap = reader
-        val useNodeId = snap != null && n > 0 && snap.nodeTableCount == n.toLong()
+        if (snap != null && snap.nodeTableCount != n.toLong()) {
+            val firstDiff = firstPreorderDiff(snap, reg)
+            throw IllegalStateException(
+                "Snapshot/PSI node count mismatch: " +
+                    "documentId=${snap.documentId} snapshotId=${snap.snapshotId} " +
+                    "documentVersion=${snap.documentVersion} parserVersion=${snap.parserVersion} " +
+                    "snapshotNodes=${snap.nodeTableCount} psiNodes=$n " +
+                    "firstDiffIndex=$firstDiff"
+            )
+        }
         externalIds = LongArray(n) { i ->
-            if (snap != null && useNodeId) snap.nodeAt(i.toLong()).nodeId() else i.toLong()
+            if (snap != null && n > 0) snap.nodeAt(i.toLong()).nodeId() else i.toLong()
         }
         indexByExternal = HashMap(n * 2 + 1)
         for (i in 0 until n) indexByExternal[externalIds[i]] = i
@@ -238,4 +250,20 @@ class RealPsiByIdExecutor @JvmOverloads constructor(
     /** 把内部 index[] 映射为对外 nodeId[]。 */
     private fun toExternalArray(indices: LongArray): LongArray =
         LongArray(indices.size) { toExternal(indices[it]) }
+
+    companion object {
+        /**
+         * 定位 Snapshot 前序表与 PSI 前序表首个 UTF-16 起点不一致的下标（用于诊断日志）。
+         * 只比较 min(两者) 范围；起点一致但类型不同的深层错配由数量/契约层兜底。
+         */
+        private fun firstPreorderDiff(snap: SnapshotReader, reg: PsiHandleRegistry): Int {
+            val limit = minOf(snap.nodeTableCount.toInt(), reg.size())
+            for (i in 0 until limit) {
+                val snapStart = snap.nodeAt(i.toLong()).startUtf16().toLong()
+                val psiStart = reg.node(i.toLong())?.startOffset?.toLong() ?: -1L
+                if (snapStart != psiStart) return i
+            }
+            return limit // 前 min 个都对齐，差异在数量尾部
+        }
+    }
 }

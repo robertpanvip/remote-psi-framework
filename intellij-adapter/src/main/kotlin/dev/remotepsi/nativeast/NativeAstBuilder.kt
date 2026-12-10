@@ -97,10 +97,12 @@ class NativeBuildResult(
  * Project 由调用方显式传入——production 由文档管理器提供，测试由 BasePlatformTestCase.getProject() 提供。
  */
 class NativeAstBuilder {
-    private val registered = AtomicBoolean(false)
 
     companion object {
         private val DEF = RemoteAstParserDefinition()
+        /** 注册状态必须全局唯一：addExplicitExtension 是平台全局扩展点，
+         *  实例级 flag 会让 service 实例与 FALLBACK 实例各自重复注册（评审 P1）。 */
+        private val REGISTERED = AtomicBoolean(false)
 
         /** 容器未注册 applicationService 时的 fallback（测试/轻量环境）。 */
         private val FALLBACK = NativeAstBuilder()
@@ -117,10 +119,13 @@ class NativeAstBuilder {
         fun isBuilding(): Boolean = BuildContextHolder.BUILDING.get()
     }
 
-    /** 幂等注册通用 ParserDefinition 到统一语言 RemoteLanguage（全局一次）。 */
+    /** 幂等注册通用 ParserDefinition 到统一语言 RemoteLanguage（跨所有实例全局一次）。 */
     private fun ensureRegistered() {
-        if (registered.compareAndSet(false, true)) {
-            LanguageParserDefinitions.INSTANCE.addExplicitExtension(RemoteLang.INSTANCE, DEF)
+        if (REGISTERED.compareAndSet(false, true)) {
+            val existing = LanguageParserDefinitions.INSTANCE.forLanguage(RemoteLang.INSTANCE)
+            if (existing !== DEF) {
+                LanguageParserDefinitions.INSTANCE.addExplicitExtension(RemoteLang.INSTANCE, DEF)
+            }
         }
     }
 

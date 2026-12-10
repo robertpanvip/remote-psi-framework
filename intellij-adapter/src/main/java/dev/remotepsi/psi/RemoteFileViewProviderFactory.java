@@ -17,10 +17,8 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.Comparator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 /**
  * 平台 FileViewProviderFactory 扩展实现（硬切后唯一树源）。
@@ -95,23 +93,10 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
         Path snapDir = Paths.get(dir);
         if (!Files.isDirectory(snapDir)) return null;
 
-        // 找该 documentId 的最新 snapshot-<N>.bin：Snapshot header 的 documentId 字段需匹配，
-        // 这里先用目录内最新文件，buildFromSnapshot 前的身份校验由 reader.documentId 兜底。
-        Path latest;
-        try (Stream<Path> s = Files.list(snapDir)) {
-            latest = s.filter(p -> p.getFileName().toString().matches("snapshot-\\d+\\.bin"))
-                    .max(Comparator.comparingLong(p -> {
-                        String n = p.getFileName().toString();
-                        try {
-                            return Long.parseLong(n.substring("snapshot-".length(), n.length() - 4));
-                        } catch (NumberFormatException e) {
-                            return Long.MIN_VALUE;
-                        }
-                    }))
-                    .orElse(null);
-        } catch (IOException e) {
-            return null;
-        }
+        // 找该 documentId 的最新 snapshot-<N>.bin：先按 header 的 documentId 过滤，
+        // 再在「同文档」内取最大序号。不能先取目录全局最新再校验——那样当最新快照
+        // 属于别的文档时，即使本文档存在更旧的合法快照也会被错误放弃（评审 P1-1）。
+        Path latest = SnapshotReader.latestFor(snapDir, documentId);
         if (latest == null) return null;
 
         SnapshotReader reader;

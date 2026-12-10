@@ -6,12 +6,15 @@ import java.nio.ByteOrder;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * 只读映射 Go 发布的不可变 Snapshot。
@@ -111,6 +114,54 @@ public final class SnapshotReader implements AutoCloseable {
         // 整改 P1-3：统一验证入口。Header/Section/Node/Tree/Text 五层校验，
         // 非法 Snapshot（溢出偏移/重复 nodeId/循环树/非法 UTF-8）在 PSI 使用前被拒绝。
         SnapshotValidator.validate(this);
+    }
+
+    /**
+     * 轻量探针：只读 Snapshot 头部（magic + documentId 字段），不做 mmap/完整校验。
+     * 用于「按 documentId 筛选快照目录里的目标文件」——避免为筛选而 open/校验每个候选。
+     *
+     * @return 快照的 documentId；magic 不符、文件过小或 IO 错误时返回 null（调用方应跳过该候选）。
+     */
+    public static Long peekDocumentId(Path path) {
+        // header 前 32 字节已覆盖 magic(0..7) 与 documentId(24..31)。
+        ByteBuffer buf = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+        try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ)) {
+            if (ch.size() < 32) return null;
+            while (buf.hasRemaining() && ch.read(buf) >= 0) { /* 读到 32 字节或 EOF */ }
+            if (buf.hasRemaining()) return null;
+            if (buf.getLong(0) != MAGIC) return null;
+            return buf.getLong(24);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 在目录中查找属于 documentId 的最新 snapshot-&lt;N&gt;.bin（N 最大者）。
+     * 先用 {@link #peekDocumentId} 按 header 过滤同文档候选，再按文件名序号取最大——
+     * 避免「目录全局最新文件属于别的文档」时误判本文档无快照（评审 P1-1）。
+     *
+     * @return 匹配的最新快照路径；无匹配或 IO 错误返回 null。
+     */
+    public static Path latestFor(Path dir, long documentId) {
+        try (Stream<Path> s = Files.list(dir)) {
+            return s.filter(p -> p.getFileName().toString().matches("snapshot-\\d+\\.bin"))
+                    .filter(p -> {
+                        Long doc = peekDocumentId(p);
+                        return doc != null && doc.longValue() == documentId;
+                    })
+                    .max(Comparator.comparingLong(p -> {
+                        String n = p.getFileName().toString();
+                        try {
+                            return Long.parseLong(n.substring("snapshot-".length(), n.length() - 4));
+                        } catch (NumberFormatException e) {
+                            return Long.MIN_VALUE;
+                        }
+                    }))
+                    .orElse(null);
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /** 打开并校验一个 Snapshot；只读分段映射。 */

@@ -21,20 +21,33 @@ object NativeTreeIndexer {
     @JvmStatic
     fun nodeIdOf(e: PsiElement?): Long = e?.getUserData(NODE_ID) ?: SnapshotReader.INVALID_INDEX
 
-    /** nodeId → element 反查表（attach 时填充；供 resolve 目标定位）。 */
-    private val byNodeId = java.util.concurrent.ConcurrentHashMap<Long, PsiElement>()
+    /**
+     * (documentId, snapshotGeneration) → (nodeId → element) 反查表。
+     * 评审 P1-2：原全局单表会让不同文档的相同 nodeId 相互覆盖；按文档+代隔离，
+     * 换代时用新表整体替换该文档的旧表——旧 PSI 的 userData(NODE_ID) 仍指向旧
+     * Snapshot，但反查入口只解析当前代，杜绝跨文档覆盖与陈旧元素泄漏。
+     */
+    private data class GenKey(val documentId: Long, val generation: Long)
+    private val byNodeId = java.util.concurrent.ConcurrentHashMap<GenKey, MutableMap<Long, PsiElement>>()
 
-    /** 由 Snapshot nodeId 反查原生元素；未找到返回 null。 */
+    /** 由 (documentId, snapshotId, nodeId) 反查当前代原生元素；未找到返回 null。 */
     @JvmStatic
-    fun elementOfNodeId(nodeId: Long): PsiElement? = byNodeId[nodeId]
+    fun elementOfNodeId(documentId: Long, snapshotId: Long, nodeId: Long): PsiElement? =
+        byNodeId[GenKey(documentId, snapshotId)]?.get(nodeId)
 
-    /** 清空反查表（换代/卸载时）。 */
+    /** 清空某文档的全部代（文档关闭时）；传 documentId=null 清空所有。 */
     @JvmStatic
-    fun clear() { byNodeId.clear() }
+    @JvmOverloads
+    fun clear(documentId: Long? = null) {
+        if (documentId == null) byNodeId.clear()
+        else byNodeId.keys.removeIf { it.documentId == documentId }
+    }
 
     /**
-     * 把 Snapshot nodeId 挂到原生树元素。前序对齐，数量不符则整体放弃。
-     * 返回实际挂载数（0 = 放弃/空树）。
+     * 把 Snapshot nodeId 挂到原生树元素，并建立 (documentId, snapshotId) 隔离的反查表。
+     * 前序必须同构：生产路径数量不符直接抛异常（评审 P1-2，ABI 契约不可静默破坏），
+     * 与 RealPsiByIdExecutor 的显式失败保持一致。
+     * 返回实际挂载数（空树为 0）。
      */
     @JvmStatic
     fun attach(file: PsiFile, reader: SnapshotReader): Int {
@@ -42,15 +55,29 @@ object NativeTreeIndexer {
         val elements = ArrayList<PsiElement>()
         collectPreOrder(file, elements)
         val snapCount = reader.nodeTableCount.toInt()
-        if (elements.size != snapCount) return 0 // 不同构：安全降级
+        if (elements.size != snapCount) {
+            throw IllegalStateException(
+                "NativeTreeIndexer: Snapshot/PSI node count mismatch: " +
+                    "documentId=${reader.documentId} snapshotId=${reader.snapshotId} " +
+                    "documentVersion=${reader.documentVersion} parserVersion=${reader.parserVersion} " +
+                    "snapshotNodes=$snapCount psiNodes=${elements.size}"
+            )
+        }
 
+        val table = java.util.concurrent.ConcurrentHashMap<Long, PsiElement>()
         for (i in elements.indices) {
             val node = reader.nodeAt(i.toLong())
-            if (!node.isValid()) return 0
+            if (!node.isValid()) {
+                throw IllegalStateException(
+                    "NativeTreeIndexer: invalid node at preorder index $i " +
+                        "(documentId=${reader.documentId}, snapshotId=${reader.snapshotId})")
+            }
             val nodeId = node.nodeId()
             elements[i].putUserData(NODE_ID, nodeId)
-            byNodeId[nodeId] = elements[i]
+            table[nodeId] = elements[i]
         }
+        // 换代：整体替换该文档该代的表；旧表不再被强引用，可随旧 PSI 一起 GC。
+        byNodeId[GenKey(reader.documentId, reader.snapshotId)] = table
         return elements.size
     }
 

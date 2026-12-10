@@ -76,7 +76,9 @@ class RemotePsiContext(
             val nodeId = snapshotNodeIdOf(element)
             if (nodeId == SnapshotReader.INVALID_INDEX) return null
             val target = ctx.rpc.resolve(ctx.snapshotId, ctx.documentVersion, nodeId) ?: return null
-            return dev.remotepsi.nativeast.NativeTreeIndexer.elementOfNodeId(target)
+            // 按 (documentId, snapshotId) 反查，避免跨文档/跨代 nodeId 覆盖（评审 P1-2）。
+            return dev.remotepsi.nativeast.NativeTreeIndexer.elementOfNodeId(
+                ctx.documentId, ctx.snapshotId, target)
         }
     }
 }

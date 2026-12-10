@@ -24,17 +24,23 @@ class ProtocolTokenLexer(
 
     override fun getState(): Int = 0
 
+    /** EOF 的规范位置：缓冲区末尾。空 token 流与消费完后都归一到此值。 */
+    private fun eofOffset(): Int = buffer.length
+
     override fun getTokenType(): IElementType? =
-        if (index in protocolTokens.indices) protocolTokens[index].type else null
+        protocolTokens.getOrNull(index)?.type
 
-    override fun getTokenStart(): Int = protocolTokens[index].start
+    override fun getTokenStart(): Int =
+        protocolTokens.getOrNull(index)?.start ?: eofOffset()
 
-    override fun getTokenEnd(): Int = protocolTokens[index].end
+    override fun getTokenEnd(): Int =
+        protocolTokens.getOrNull(index)?.end ?: eofOffset()
 
     override fun advance() { index++ }
 
     override fun getCurrentPosition(): LexerPosition {
-        val off = if (index in protocolTokens.indices) protocolTokens[index].start else 0
+        // 与 getTokenStart 同源：EOF 时用 buffer.length 而非 0，避免 restore 误回到开头。
+        val off = protocolTokens.getOrNull(index)?.start ?: eofOffset()
         return object : LexerPosition {
             override fun getOffset(): Int = off
             override fun getState(): Int = 0
@@ -42,8 +48,10 @@ class ProtocolTokenLexer(
     }
 
     override fun restore(@NotNull position: LexerPosition) {
-        index = protocolTokens.indexOfFirst { it.start == position.offset }
-            .let { if (it >= 0) it else protocolTokens.size }
+        if (protocolTokens.isEmpty()) { index = 0; return }
+        // 按 offset 对齐 token 起点；重复偏移取第一个，EOF 偏移（buffer.length）落空则置于末尾。
+        val found = protocolTokens.indexOfFirst { it.start == position.offset }
+        index = if (found >= 0) found else protocolTokens.size
     }
 
     override fun getBufferSequence(): CharSequence = buffer
