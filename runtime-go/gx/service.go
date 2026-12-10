@@ -230,6 +230,24 @@ func (s *Service) HoverNodeID(uri string, nodeID uint64) (*HoverOut, error) {
 	}
 	gid := gxcore.NodeID(id)
 	h := d.query.HoverByID(gid)
+	// std/外部符号（如 fmt.Sprintf）在 gxcore 精确语义图里没有 RefToDef 边，
+	// HoverByID 只给兜底文本或 nil。此时回退 gxcore 类型层（GX→Go+sourcemap+
+	// go/types GOROOT）取真实签名；用户包内符号 StdHover 返回 nil，零行为回归。
+	// 只在本地 hover 落空时才付出类型层查询成本。
+	var std *gxcore.StdHoverResult
+	if h == nil || h.TypeText == "" {
+		std = s.stdHoverFallback(d, id)
+	}
+	if std != nil {
+		sym, _ := d.table.SymbolByID(id)
+		out := &HoverOut{Name: std.Name, TypeText: std.Signature, Doc: std.Markdown, Role: int(gxcore.RoleFunction)}
+		if sym.Name != "" {
+			out.StartUtf16, out.EndUtf16 = sym.StartUtf16, sym.EndUtf16
+		} else if n := d.ast.NodeByID(gid); n != nil {
+			out.StartUtf16, out.EndUtf16 = uint32(n.StartUTF16), uint32(n.EndUTF16)
+		}
+		return out, nil
+	}
 	if h == nil {
 		sym, ok := d.table.SymbolByID(id)
 		if !ok {
@@ -246,6 +264,17 @@ func (s *Service) HoverNodeID(uri string, nodeID uint64) (*HoverOut, error) {
 	return out, nil
 }
 
+// stdHoverFallback 对未解析的 std/外部符号回退到 gxcore 类型层 hover。
+// id 是引用节点（如 fmt.Sprintf 的 Sprintf）；取其 AST 字节偏移交给 gxcore.StdHover。
+// 非 std 符号返回 nil。
+func (s *Service) stdHoverFallback(d *docState, id uint64) *gxcore.StdHoverResult {
+	n := d.ast.NodeByID(gxcore.NodeID(id))
+	if n == nil || n.Name == "" {
+		return nil
+	}
+	return gxcore.StdHover(d.text, n.Start)
+}
+
 // Definition 按 0 基 (line, byteCol) 返回声明位置（编辑器光标兜底路径）。
 func (s *Service) Definition(uri string, line, byteCol int) (*DefOut, error) {
 	d, err := s.getDoc(uri)
@@ -259,7 +288,7 @@ func (s *Service) Definition(uri string, line, byteCol int) (*DefOut, error) {
 	return defOut(uint64(def.DefID), d.table), nil
 }
 
-// Hover 按位置返回符号说明（编辑器光标兜底路径）。
+// Hover 按位置返回符号说明（编辑器光标兜底路径，IDE HOVER 协议实际使用）。
 func (s *Service) Hover(uri string, line, byteCol int) (*HoverOut, error) {
 	d, err := s.getDoc(uri)
 	if err != nil {
@@ -267,7 +296,22 @@ func (s *Service) Hover(uri string, line, byteCol int) (*HoverOut, error) {
 	}
 	id := d.query.ResolveIDAt(line, byteCol)
 	if id == nil {
-		return nil, nil
+		// 未解析引用（std/外部符号无语义边）→ 直接走类型层 fallback。
+		off := lineByteColOffset(d.text, line, byteCol)
+		if off < 0 {
+			return nil, nil
+		}
+		n := d.query.NamedNodeAtOffset(off)
+		if n == nil || n.Name == "" {
+			return nil, nil
+		}
+		std := gxcore.StdHover(d.text, n.Start)
+		if std == nil {
+			return nil, nil
+		}
+		return &HoverOut{Name: std.Name, TypeText: std.Signature, Doc: std.Markdown,
+			Role: int(gxcore.RoleFunction),
+			StartUtf16: uint32(n.StartUTF16), EndUtf16: uint32(n.EndUTF16)}, nil
 	}
 	return s.HoverNodeID(uri, uint64(*id))
 }
@@ -327,6 +371,10 @@ type FileDefOut struct {
 	EndUtf16   uint32 `json:"endUtf16"`
 	Name       string `json:"name,omitempty"`
 	Role       int    `json:"role,omitempty"`
+	// Line/Col 是目标文件内的 0 基行列，仅供外部文件（std/GOROOT）跳转使用；
+	// 当前文档内跳转仍走 StartUtf16/EndUtf16。默认 0 表示未设置。
+	Line int `json:"line,omitempty"`
+	Col  int `json:"col,omitempty"`
 }
 
 // FileRefOut 是跨文件引用位置（带文件 URI）。
@@ -377,16 +425,60 @@ func (s *Service) workspace() *gxcore.Workspace {
 }
 
 // DefinitionCrossFile 按 (uri, line, byteCol) 跨文件查定义（含同包别的文件）。
+// 工作区内符号走 gxcore.Workspace 精确语义；工作区外（std/GOROOT）符号回退
+// gxcore 类型层，返回带 file:// URI + 行列的真实声明位置。
 func (s *Service) DefinitionCrossFile(uri string, line, byteCol int) (*FileDefOut, error) {
-	if _, err := s.getDoc(uri); err != nil {
+	d, err := s.getDoc(uri)
+	if err != nil {
 		return nil, err
 	}
 	def := s.workspace().Definition(uri, line, byteCol)
 	if def == nil {
-		return nil, nil
+		return s.stdDefinitionFallback(d, line, byteCol)
 	}
 	return &FileDefOut{URI: def.Loc.URI, StartUtf16: uint32(def.Loc.UTF16),
 		EndUtf16: uint32(def.End.UTF16), Name: def.Name, Role: int(def.Role)}, nil
+}
+
+// stdDefinitionFallback 对 (line, byteCol) 处 std/外部符号回退到 gxcore 类型层定义。
+// 把 0 基 (line, byteCol) 换成 GX 字节偏移，取该位置的 AST 锚点名，交给
+// gxcore.StdDefinition；返回 file:// URI + 0 基行列。非 std 符号返回 (nil, nil)。
+func (s *Service) stdDefinitionFallback(d *docState, line, byteCol int) (*FileDefOut, error) {
+	off := lineByteColOffset(d.text, line, byteCol)
+	if off < 0 {
+		return nil, nil
+	}
+	n := d.query.NamedNodeAtOffset(off)
+	if n == nil || n.Name == "" {
+		return nil, nil
+	}
+	sd := gxcore.StdDefinition(d.text, n.Start)
+	if sd == nil {
+		return nil, nil
+	}
+	return &FileDefOut{
+		URI: "file://" + sd.File, Name: sd.Name,
+		Line: sd.Line - 1, Col: sd.Col - 1, // gxcore 返回 1 基，外部文件跳转用 0 基
+	}, nil
+}
+
+// lineByteColOffset 把 0 基 (line, byteCol) 转成源码字节偏移；越界返回 -1。
+func lineByteColOffset(src string, line, byteCol int) int {
+	if line < 0 || byteCol < 0 {
+		return -1
+	}
+	off := 0
+	for i := 0; i < line; i++ {
+		nl := strings.IndexByte(src[off:], '\n')
+		if nl < 0 {
+			return -1
+		}
+		off += nl + 1
+	}
+	if off+byteCol > len(src) {
+		return -1
+	}
+	return off + byteCol
 }
 
 // TypeDefinitionCrossFile 按 (uri, line, byteCol) 查符号的「类型」声明（§10.15）。
