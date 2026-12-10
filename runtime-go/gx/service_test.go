@@ -261,3 +261,57 @@ func outer() {
 		t.Errorf("service definition node = %d, want gxcore %d", out.NodeID, uint64(gxDef.DefID))
 	}
 }
+
+// TestServiceFieldAccess 交互实测缺口回归（IDE HOVER/DEFINITION 走本路径）：
+// 字段访问 p.Name / p.Age 与对象字面量键 Person{Name:...} 必须能跳到字段声明、
+// hover 给出字段名。gxcore.Semantics.resolveFieldBinding 补精确边后此路径应通过。
+func TestServiceFieldAccess(t *testing.T) {
+	const src = `package main
+
+type Person struct {
+	Name string
+	Age  int
+}
+
+func (p Person) Introduce() string {
+	return p.Name + p.Age
+}
+
+func main() {
+	p := Person{Name: "Alice", Age: 30}
+	println(p.Name)
+}
+`
+	svc, uri, _ := openService(t, src)
+
+	// 行 8（0 基）："    return p.Name + p.Age"，Name 起于字节列 11。
+	cases := []struct {
+		name        string
+		line, col   int
+		wantName    string
+		wantDefLine int
+	}{
+		{"p.Name selector", 8, 11, "Name", 3},
+		{"p.Age selector", 8, 19, "Age", 4},
+		{"Person{Name:} key", 12, 14, "Name", 3},
+	}
+	for _, c := range cases {
+		def, err := svc.Definition(uri, c.line, c.col)
+		if err != nil {
+			t.Fatalf("%s Definition: %v", c.name, err)
+		}
+		if def == nil {
+			t.Fatalf("%s Definition returned nil (gap not fixed)", c.name)
+		}
+		if def.Name != c.wantName {
+			t.Errorf("%s def name = %q, want %q", c.name, def.Name, c.wantName)
+		}
+		h, err := svc.Hover(uri, c.line, c.col)
+		if err != nil {
+			t.Fatalf("%s Hover: %v", c.name, err)
+		}
+		if h == nil || h.Name != c.wantName {
+			t.Errorf("%s hover = %+v, want name %q", c.name, h, c.wantName)
+		}
+	}
+}

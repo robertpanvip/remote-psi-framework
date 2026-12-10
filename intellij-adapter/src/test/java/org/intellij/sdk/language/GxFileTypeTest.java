@@ -102,12 +102,20 @@ public class GxFileTypeTest extends BasePlatformTestCase {
             ck(reader.languageId == 6, "GX snapshot languageId must be 6, got " + reader.languageId);
             bridge.bind(vf, reader, SemanticRpcClient.NOOP);
 
-            // 经 Factory 建原生树（与生产同一路径）。
-            new RemoteFileViewProviderFactory().createFileViewProvider(
-                    vf, RemoteLanguage.getInstance("RemotePSI", "remote-engine"),
-                    PsiManager.getInstance(getProject()), false);
-
-            PsiFile psi = getPsiManager().findFile(vf);
+            // 经 Factory 建原生树（与生产同一路径）。必须保留 Factory 返回的 provider 并
+            // 从它取 PsiFile：生产里 IDE 安装该 provider 到 FileManager；BUG-3 后
+            // getBuildPsi()=getPsiInner() 不再有 public getPsi() 的 setViewProvider 写副作用，
+            // 因此 findFile(vf) 只会拿到平台基于空串 LightVirtualFile 建的默认 provider
+            // （text 为空）——旧测试依赖该写副作用取树，是测试对 API 契约的误用，非产品缺陷。
+            com.intellij.lang.Language lang =
+                    RemoteLanguage.getInstance("RemotePSI", "remote-engine");
+            FileViewProvider nativeProvider = new RemoteFileViewProviderFactory()
+                    .createFileViewProvider(vf, lang, PsiManager.getInstance(getProject()), false);
+            assertNotNull(nativeProvider);
+            ck(nativeProvider instanceof dev.remotepsi.psi.NativeFileViewProvider,
+                    "GX factory must return NativeFileViewProvider, got " +
+                            nativeProvider.getClass().getName());
+            PsiFile psi = nativeProvider.getPsi(lang);
             assertNotNull(psi);
             ck("GX".equals(psi.getFileType().getName()),
                     "GX file PsiFile must report GX fileType, got " + psi.getFileType().getName());
