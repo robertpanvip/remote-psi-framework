@@ -120,6 +120,15 @@ func BuildSnapshotBytes(src string, snapshotID, documentID, version uint64) ([]b
 	// 排序（见 sourcePreorder）。nodeId/语义边全部由 gxcore 预计算并透传，重排
 	// 不改变身份与语义，只修正 Snapshot 节点表的物理顺序使其与 PSI 前序同构。
 	order := sourcePreorder(ast)
+	// BUG-4：gxcore 的扁平锚点模型允许区间重叠——对函数调用 f(...) 会同时产出
+	// NIdentExpr "f" [fStart, fEnd) 与 NCallExpr "f" [fStart, callEnd)，两者起点
+	// 相同。Snapshot 若把二者都标为叶子，PsiBuilder 的 token 流要求叶子沿源码
+	// 单调不重叠，起点相同的后一个叶子会被吞掉，导致 Snapshot 节点数 != PSI
+	// 节点数（复杂 main.gx：67 vs 61），生产守卫抛异常、复杂 .gx 语义不可用。
+	// 桥接层投影时把这类"覆盖型 childless 锚点"降为非叶子（改由 START/END 承载），
+	// 既保留节点身份/nodeId 与语义边（gxcore AST 本身不变，语义查询照旧），又满足
+	// PsiBuilder 的 token 单调性——从数据源对齐，不放宽任何守卫（评审 P1-2）。
+	prevLeafEnd := -1
 	for _, i := range order {
 		n := &ast.Nodes[i]
 		flags := uint32(0)
@@ -127,9 +136,12 @@ func BuildSnapshotBytes(src string, snapshotID, documentID, version uint64) ([]b
 			flags |= 2 // flagNamed，与 framework 约定一致
 		}
 		if len(n.Children) == 0 {
-			// 叶子判定：JSX/模板等复合节点即使无子也非 token 叶子，但 framework
-			// 的 flagLeaf 只影响消费提示，这里按"无子即叶"保守标注。
-			flags |= 1 // flagLeaf
+			// 仅当该 childless 锚点不与前一个叶子 token 区间重叠时才标为叶子；
+			// 覆盖型锚点（Start 落在前一叶子 [Start,End) 内）降级为复合节点。
+			if n.Start >= prevLeafEnd {
+				flags |= 1 // flagLeaf
+				prevLeafEnd = n.End
+			}
 		}
 		parentID := uint64(0)
 		if n.Parent >= 0 {

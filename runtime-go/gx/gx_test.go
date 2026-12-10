@@ -60,7 +60,10 @@ func TestSnapshotByteGuard(t *testing.T) {
 	// 由当前 gxcore AST 生成：go test -run TestSnapshotByteGuard -v 读取 SNAPSHOT_SHA256。
 	// 2026-12-10 阶段4：BuildSnapshotBytes 改为按"子树最小叶子偏移"排序的源码序
 	// 前序（修 gxcore 声明锚点乱序导致 PsiBuilder 丢节点的 ABI bug），字节指纹更新。
-	const want = "4edf51315b49fc2d161c41f051f3fb7699efe767e350bb4670a7ffb708b591ca"
+	// 2026-12-10 BUG-4：覆盖型 childless 锚点（NCallExpr 与同起点 NIdentExpr 区间
+	// 重叠）降为非叶子，避免 PsiBuilder 吞掉重叠叶子致 Snapshot/PSI 节点数不符，
+	// 字节指纹再次更新。
+	const want = "71a93c523064cbf076cfb506721186359eb1264fbf1b649d53692b8c52e29d88"
 	if want != "" && got != want {
 		t.Fatalf("snapshot bytes drifted: got %s, want %s", got, want)
 	}

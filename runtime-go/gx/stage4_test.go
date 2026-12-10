@@ -224,3 +224,56 @@ func TestStage4CrossPackageEndToEnd(t *testing.T) {
 		t.Fatalf("rename edits missing decl/ref: decl=%v ref=%v edits=%+v", hitDecl, hitRef, edits)
 	}
 }
+
+// BUG-4 回归：复杂 GX（多函数调用点）的 Snapshot 叶子 token 必须严格源码序单调，
+// 且全部节点（含 NCallExpr 覆盖型锚点）都在。gxcore 对 f(...) 会同时产出
+// NIdentExpr "f"[fStart,fEnd) 与 NCallExpr "f"[fStart,callEnd)，起点相同、区间重叠；
+// 若两者都标为叶子，PsiBuilder 吞掉重叠叶子 → Snapshot 67 != PSI 61，守卫抛异常，
+// 复杂 .gx 的 hover/跳转全部不可用。修复：投影时把覆盖型 childless 锚点降为非叶子
+// （由 START/END 承载），既保 nodeId 身份又满足 PsiBuilder token 单调性。
+func TestBug4CallAnchorsDoNotDropLeaves(t *testing.T) {
+	src := "package main\n\nimport \"fmt\"\n\n// 返回一个问候语\npub func greet(name string) string {\n\treturn fmt.Sprintf(\"Hello, %s\", name)\n}\n\ntype Person struct {\n\tName string\n\tAge  int\n}\n\nfunc (p Person) Introduce() string {\n\treturn p.Name + \" is \" + fmt.Sprint(p.Age)\n}\n\nfunc main() {\n\tmsg := greet(\"World\")\n\tfmt.Println(msg)\n\tp := Person{Name: \"Alice\", Age: 30}\n\tfmt.Println(p.Introduce())\n}\n"
+	ast := gxcore.Parse(src)
+	data, err := BuildSnapshotBytes(src, 61001, 6101, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := snapshot.DecodeHeader(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 全部节点都在：Snapshot 数 == gxcore AST 数
+	if int(h.NodeTableCount) != ast.Size() {
+		t.Fatalf("snapshot nodes %d != gxcore AST %d", h.NodeTableCount, ast.Size())
+	}
+	// 叶子 token 沿源码单调不重叠（严格 > ：同起点会造成 PsiBuilder 丢节点）
+	prev := -1
+	callAnchors := 0
+	leaves := 0
+	for i := uint64(0); i < h.NodeTableCount; i++ {
+		off := h.NodeTableOffset + i*uint64(snapshot.NodeRecordSize)
+		rec, derr := snapshot.DecodeNode(data[off : off+uint64(snapshot.NodeRecordSize)])
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		if rec.Flags&snapshot.FlagLeaf == 0 {
+			if rec.TypeID == uint32(gxcore.NCallExpr) {
+				callAnchors++
+			}
+			continue
+		}
+		st := int(rec.StartUTF16)
+		if st <= prev {
+			t.Fatalf("leaf token not strictly increasing at node %d: prev=%d cur=%d (PsiBuilder would drop a node)", i, prev, st)
+		}
+		prev = st
+		leaves++
+	}
+	if callAnchors < 5 {
+		t.Fatalf("expected >=5 call anchors downgraded to non-leaf, got %d", callAnchors)
+	}
+	if leaves == 0 {
+		t.Fatal("no leaf tokens found")
+	}
+	t.Logf("BUG-4 OK: nodes=%d leaves=%d callAnchors(non-leaf)=%d", h.NodeTableCount, leaves, callAnchors)
+}
