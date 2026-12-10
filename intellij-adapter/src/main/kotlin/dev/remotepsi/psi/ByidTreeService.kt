@@ -47,9 +47,17 @@ class ByidTreeService {
     fun rebind(documentId: Long, file: PsiFile, reader: SnapshotReader? = null): Long =
         bind(documentId, file, reader)
 
-    /** 解绑（文档关闭/快照释放时）。 */
+    /**
+     * 解绑（文档关闭/快照释放时）。
+     * 联动清理按文档隔离的反查表与文档同步跟踪，避免长会话里陈旧 PsiElement 强引用泄漏
+     * （评审 P1-2 换代泄漏 + 阶段 2 生命周期）。
+     */
     @Synchronized
-    fun unbind(documentId: Long) { bindings.remove(documentId) }
+    fun unbind(documentId: Long) {
+        bindings.remove(documentId)
+        dev.remotepsi.nativeast.NativeTreeIndexer.clear(documentId)
+        RemoteDocumentSync.forget(documentId)
+    }
 
     /** 取某 document 的 executor。 */
     fun executor(documentId: Long): RealPsiByIdExecutor? = bindings[documentId]?.executor

@@ -1,80 +1,67 @@
 // 原生树的 FileViewProvider（硬切生产路径）。
 //
-// 与旧 RemoteFileViewProvider 的区别：持有的 psiFile 是 Promise/PsiBuilder 建出的
-// 原生 RemoteAstPsiFile（getNode() 非 null、PsiTreeUtil 可遍历），不是自定义影子 PSI。
+// 继承平台 SingleRootFileViewProvider，复用其对 PsiFile 生命周期的正确实现：
+//   - getPsiInner → createFile(this)：PsiFile 由本 provider 建出，双向链接天然正确
+//     （PsiFile.getViewProvider() == this、getVirtualFile() 一致）；这是评审 P0 的核心修复点。
+//   - getKnownTreeRoots：返回真实 AST root（格式化后处理等平台契约不再落空）。
+//   - clone/createCopy：平台为副本建新 LightVirtualFile → 我们在其上用同一 ctx 重建原生树，
+//     每个 PsiFile 归属各自 provider，不再共享同一个 file（评审 P0）。
 //
-// 建树时机：Factory 在返回本 Provider 前已同步建好原生树（NativeAstBuilder.buildFromSnapshot），
-// 因此 getPsiInner/getCachedPsi 直接返回现成树——完全避开 ParserDefinition 的延迟建树时序问题。
-// 文本/坐标来自 Snapshot.sourceText()；Document 复用 RemoteDocumentSync，编辑器文本与 PSI 一致。
+// 建树数据来自不可变 Snapshot：ctx（token/事件数据源）与 reader 均可重复消费，
+// 因此 clone/createCopy 重建是安全且一致的。
 package dev.remotepsi.psi
 
 import com.intellij.lang.Language
 import com.intellij.openapi.editor.Document
-import com.intellij.openapi.fileTypes.FileType
 import com.intellij.openapi.vfs.VirtualFile
-import com.intellij.lang.FileASTNode
-import com.intellij.psi.AbstractFileViewProvider
-import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
-import com.intellij.psi.PsiReference
+import com.intellij.psi.SingleRootFileViewProvider
+import dev.remotepsi.nativeast.BuildContext
+import dev.remotepsi.nativeast.NativeAstBuilder
+import dev.remotepsi.nativeast.RemoteLang
 import dev.remotepsi.reader.SnapshotReader
 import org.jetbrains.annotations.NotNull
-import org.jetbrains.annotations.Nullable
 
-class NativeFileViewProvider(
+class NativeFileViewProvider @JvmOverloads constructor(
     manager: com.intellij.psi.PsiManager,
-    private val nativeFile: PsiFile,
+    virtualFile: VirtualFile,
+    eventSystemEnabled: Boolean,
     private val lang: Language,
     private val snapshot: SnapshotReader,
-    private val fileType: FileType,
-    virtualFile: VirtualFile,
-    eventSystemEnabled: Boolean
-) : AbstractFileViewProvider(manager, virtualFile, eventSystemEnabled) {
+    private val rpc: SemanticRpcClient,
+    /** 建树期上下文；首建由 Builder 传入，clone/createCopy 复用。 */
+    private val ctx: BuildContext? = null
+) : SingleRootFileViewProvider(manager, virtualFile, eventSystemEnabled, lang) {
 
     private var document: Document? = null
 
-    @Suppress("RedundantOverride")
     override fun getDocument(): Document {
         var d = document
         if (d == null) {
             synchronized(this) {
                 d = document
                 if (d == null) {
-                    val vf = virtualFile
-                    if (vf != null && manager != null) {
-                        d = RemoteDocumentSync.ensureDocument(manager.project, vf, snapshot)
-                    }
-                    document = d
+                    d = RemoteDocumentSync.ensureDocument(manager.project, virtualFile, snapshot)
                 }
+                document = d
             }
         }
-        return d!!
+        return d ?: super.getDocument()
     }
 
     override fun getContents(): @NotNull CharSequence = snapshot.sourceText()
-    override fun getBaseLanguage(): @NotNull Language = lang
-    override fun getLanguages(): @NotNull MutableSet<Language> = mutableSetOf(lang)
-
-    override fun getPsiInner(@NotNull target: Language): PsiFile = nativeFile
-    override fun getCachedPsi(@NotNull target: Language): PsiFile = nativeFile
-    override fun getCachedPsiFiles(): @NotNull MutableList<PsiFile> = mutableListOf(nativeFile)
-    override fun getAllFiles(): @NotNull MutableList<PsiFile> = mutableListOf(nativeFile)
-    override fun getKnownTreeRoots(): @NotNull MutableList<FileASTNode> = mutableListOf()
-
-    override fun findElementAt(offset: Int): PsiElement? = nativeFile.findElementAt(offset)
-    override fun findElementAt(offset: Int, @NotNull lang: Class<out Language>): PsiElement? = findElementAt(offset)
-    override fun findReferenceAt(offset: Int): PsiReference? {
-        val e = findElementAt(offset) ?: return null
-        return e.reference
-    }
-
-    override fun clone(): @NotNull com.intellij.psi.FileViewProvider = NativeFileViewProvider(
-        manager, nativeFile, lang, snapshot, fileType, virtualFile, isEventSystemEnabled)
-
-    override fun createCopy(@NotNull virtualFile: VirtualFile): @NotNull com.intellij.psi.FileViewProvider =
-        NativeFileViewProvider(manager, nativeFile, lang, snapshot, fileType, virtualFile, isEventSystemEnabled)
-
     override fun getModificationStamp(): Long = snapshot.documentVersion
     override fun supportsIncrementalReparse(@NotNull lang: Language): Boolean = false
     override fun rootChanged(@NotNull psiFile: PsiFile) { /* 原生树换代走 Snapshot 切换，非增量 */ }
+
+    /**
+     * 平台 clone() 会造新 LightVirtualFile 再调 createCopy——在新 vf 上用同一 ctx 重建原生树，
+     * 保证新 provider 持有自己的 PsiFile，不与源 provider 共享（评审 P0）。
+     */
+    override fun createCopy(@NotNull virtualFile: VirtualFile): @NotNull SingleRootFileViewProvider {
+        val source = ctx ?: NativeAstBuilder.contextOf(snapshot)
+        val copy = NativeFileViewProvider(manager, virtualFile, isEventSystemEnabled, lang, snapshot, rpc, source)
+        NativeAstBuilder.buildFileIn(copy, source)
+        return copy
+    }
 }

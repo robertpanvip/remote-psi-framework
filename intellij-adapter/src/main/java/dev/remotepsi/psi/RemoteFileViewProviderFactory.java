@@ -62,17 +62,26 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
         SnapshotReader reader = binding.reader();
         long documentId = reader.documentId;
         NativeAstBuilder builder = NativeAstBuilder.getInstance();
+        // 生产路径：在真实 VirtualFile 上建树，provider 由 Builder 一并返回。
+        // PsiFile 由该 provider 通过 ParserDefinition.createFile(this) 建出——
+        // getViewProvider()/getVirtualFile() 天然一致（评审 P0 双向链接修复）。
         NativeBuildResult built = builder.buildFromSnapshot(
-                project, documentId, reader, ByidTreeService.getInstance(), file.getName());
+                project, documentId, reader, ByidTreeService.getInstance(), file.getName(),
+                file, binding.rpc());
         PsiFile nativeFile = built.getPsiFile();
         // 注入语义上下文：扩展点统一经 RemotePsiContext.of(file) 取 reader/rpc，
         // 彻底替代旧影子 PSI 的 getFactory()。
         RemotePsiContext.attach(nativeFile, new RemotePsiContext(reader, binding.rpc(), documentId));
         dev.remotepsi.nativeast.NativeTreeIndexer.attach(nativeFile, reader);
 
-        return new NativeFileViewProvider(
-                manager, nativeFile, language, reader, RemoteFileType.INSTANCE,
-                file, eventSystemEnabled);
+        FileViewProvider provider = built.getProvider();
+        if (provider == null) {
+            // 生产路径必带 provider（buildAndBindInProvider 构造）；缺失说明契约被破坏，
+            // 快速失败而非静默返回一个未建树的坏 provider（评审 P1「不静默降级」精神）。
+            throw new IllegalStateException(
+                    "buildFromSnapshot returned no FileViewProvider for " + file.getName());
+        }
+        return provider;
     }
 
     /**

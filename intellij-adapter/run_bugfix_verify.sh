@@ -37,7 +37,11 @@ mkdir -p "$SNAPDIR"
   -session 1 -document 88011 -tree 88012 -snapshot 88013 -version 1 >/dev/null
 SNAP_A="$SNAPDIR/snapshot-88003.bin"
 SNAP_B="$SNAPDIR/snapshot-88013.bin"
-[ -f "$SNAP_A" ] && [ -f "$SNAP_B" ] || { echo "[error] 快照生成失败"; exit 1; }
+# C：与 A 同源码（节点数相同）但不同 snapshotId/documentId → 用于换代隔离测试
+"$ART/gowriter-bugfix" -src 'func alpha(a, b, c) { return a + b + c; }' -out "$SNAPDIR" \
+  -session 1 -document 9022 -tree 88022 -snapshot 88023 -version 2 >/dev/null
+SNAP_C="$SNAPDIR/snapshot-88023.bin"
+[ -f "$SNAP_A" ] && [ -f "$SNAP_B" ] && [ -f "$SNAP_C" ] || { echo "[error] 快照生成失败"; exit 1; }
 
 echo "===== 2. 编译主代码（Kotlin+Java 混编）====="
 (cd "$HERE" && bash build_main_kotlin.sh) > "$ART/bugfix-main-build.log" 2>&1 || { tail -40 "$ART/bugfix-main-build.log"; exit 1; }
@@ -50,6 +54,8 @@ if ! "$JDK/bin/javac" -cp "$CP:$OUT/main:$KSTD" -d "$OUT/btest" \
   "$HERE/src/test/java/dev/remotepsi/psi/SnapshotLatestForTest.java" \
   "$HERE/src/test/java/org/intellij/sdk/language/ProtocolTokenLexerTest.java" \
   "$HERE/src/test/java/org/intellij/sdk/language/NodeIdContractTest.java" \
+  "$HERE/src/test/java/org/intellij/sdk/language/ProviderLifecycleTest.java" \
+  "$HERE/src/test/java/org/intellij/sdk/language/GenerationIsolationTest.java" \
   "$HERE/src/test/java/org/intellij/sdk/language/HardcutProductionProbeTest.java" 2>&1 | tee "$ART/bugfix-test-compile.log"; then
   echo "[error] 测试编译失败"; exit 1
 fi
@@ -92,6 +98,7 @@ JAVA_OPTS+=(
   -Didea.log.path="$ART/idea-test-log-262"
   -Drpsi.test.snapshot="$SNAP_A"
   -Drpsi.test.snapshot.other="$SNAP_B"
+  -Drpsi.test.snapshot.gen2="$SNAP_C"
 )
 ARGFILE="$OUT/bugfix-args.txt"
 printf -- '-cp "%s"\n' "$CP:$OUT/main:$OUT/btest:$KSTD" > "$ARGFILE"
@@ -100,6 +107,8 @@ printf -- '-cp "%s"\n' "$CP:$OUT/main:$OUT/btest:$KSTD" > "$ARGFILE"
   dev.remotepsi.reader.SnapshotLatestForTest \
   org.intellij.sdk.language.ProtocolTokenLexerTest \
   org.intellij.sdk.language.NodeIdContractTest \
+  org.intellij.sdk.language.ProviderLifecycleTest \
+  org.intellij.sdk.language.GenerationIsolationTest \
   org.intellij.sdk.language.HardcutProductionProbeTest > "$ART/bugfix-junit.log" 2>&1
 echo "===== 5. 结果摘要 ====="
 grep -E 'Tests run|^OK|FAILURES|^[0-9]+\)|AssertionFailed|ComparisonFailure|Exception|IllegalStateException' "$ART/bugfix-junit.log" | head -80
