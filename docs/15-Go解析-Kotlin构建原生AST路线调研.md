@@ -410,9 +410,52 @@ vs PSI 31 节点，byId 绑定抛异常（评审 P1-2 ABI 契约）。这正是�
 - 生产 IDE 默认未配置 `-Drpsi.gx.server/-out`，GX 快照走 NOOP（结构可用、语义壳）；
   需显式配置才启用真实 GX 语义——与 tsgo 后端的装配方式一致。
 - 文档关闭到 `GxSemanticService.close/unregister` 的接线不在本阶段范围（钩子已备）。
-- 未做：GX 真实 `.gx` 文件类型注册到 IDEA（`plugin.xml` 仍是单一 RemotePSI 语言 +
-  Snapshot languageId 分发），本阶段聚焦"语义接通 + 结构对拍"这一评审核心。
+- GX 真实 `.gx` 文件类型注册见 §10（本阶段聚焦"语义接通 + 结构对拍"，文件类型外观单独收尾）。
 
 回归：`run_bugfix_verify.sh` 18/18、`run_stage3_verify.sh` 10/10、
 `run_stage4_verify.sh`（1 平台对拍 + gx/gxserver 43 Go 全绿）、`run_compact_bench.sh` 零回归、
 `go test ./...` 全绿。
+
+## 10. GX 文件类型注册（阶段 4 诚实边界收尾，2026-12-10）
+
+§9.6 留的尾巴："GX 真实 `.gx` 文件类型注册到 IDEA"。本节点补齐。
+
+### 10.1 核心设计：一个语言，多个 FileType
+
+关键决策：**GX FileType 归属同一个 `RemoteLanguage("RemotePSI")` 单例，不新建语言**。
+IntelliJ 一等公民设计允许一个 Language 注册多个 FileType。收益：
+
+| 维度 | 决策 | 理由 |
+|---|---|---|
+| 语言身份 | `GxFileType : LanguageFileType(RemotePSI)` | plugin.xml 10 个扩展点（annotator/completion/navigation/highlighter/structureView/folding/braceMatcher/findUsages/documentation）全绑 `language="RemotePSI"`，归属同一语言即全部自动复用，零重复注册 |
+| 语义分发 | 仍按 Snapshot `languageId==6` | 阶段 4 已接通 `GxSemanticService`（gxserver + gox-core）；文件类型只管"识别 .gx + 图标 + 扩展名"，不引入第二套语义路径 |
+| 建树/换代 | 与 `.rpsi` 完全同一条原生路径 | `GxFileType.INSTANCE` 与 `RemoteFileType.INSTANCE` 都经 `RemoteFileViewProviderFactory → NativeAstBuilder.buildFromSnapshot → PsiBuilder` |
+
+文件：`intellij-adapter/.../psi/GxFileType.kt`（新增）、`RemoteFileTypeFactory.kt`（consume 两种扩展名）、
+`RemoteFileIconProvider.kt`（.gx → GX 图标）、`NativeAstBuilder.kt`（`RemoteAstPsiFile.getFileType()`
+改为委托 `viewProvider.fileType`，让 PsiFile 按真实 VirtualFile 报告 GX/RPSI，不再硬编码 RPSI）、
+`RemoteFileViewProviderFactory.java`（`DOC_NAME` 正则接受 `doc-<id>.gx`）。
+
+### 10.2 `.gx` → Snapshot 绑定
+
+复用 §4 起的命名约定：`doc-<documentId>.gx` → snapshot 目录 `latestFor(documentId)` →
+`SnapshotReader`（header `languageId=6`）→ 语义分发到 GX 后端。与 `.rpsi` 对称，零 RPC 阻塞。
+
+**诚实边界**：Snapshot header 无 URI 字段，`doc-<id>.gx` 依赖外部（gxserver/gox-lsp）先
+OPEN_DOCUMENT 发布快照并告知 documentId。因此"任意文件名的真实 .gx 直接打开即出树"仍需
+外部按约定命名代理文件；在 EDT 同步发 `SNAPSHOT_PATH(uri)` 不可取（TcpRpcChannel 无读超时），
+本节点不引入该路径。
+
+### 10.3 实测（`run_gxfiletype_verify.sh`，3 平台测试 / 16 checks 全绿）
+
+| 项 | 结果 |
+|---|---|
+| FileTypeFactory 消费 `.gx→GX`、`.rpsi→RPSI` | ✅ |
+| GX/RPSI 归属同一 RemotePSI 语言单例 | ✅ |
+| `.gx` 快照(languageId=6) → Factory → 原生 PSI 树，PsiFile 报告 GX fileType | ✅ |
+| 原生树 nodeId/byId 与 Snapshot 对齐（32 节点 attached=32，根 id 可解析）| ✅ |
+| GX 图标 EP 对已绑定 `.gx` 返回非空图标 | ✅ |
+| 回归：`.rpsi` PsiFile 仍报告 RPSI | ✅ |
+
+回归：`run_bugfix_verify.sh` 18/18、`run_stage3_verify.sh` 10/10、`run_stage4_verify.sh` 全绿、
+`run_compact_bench.sh` 零回归、`go test ./...` 全绿。

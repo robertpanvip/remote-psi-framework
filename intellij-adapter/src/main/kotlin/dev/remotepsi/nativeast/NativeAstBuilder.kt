@@ -102,7 +102,14 @@ private class RemoteAstParserDefinition : ParserDefinition {
 /** 通用 PsiFile：语言统一为 RemoteLanguage("RemotePSI")，零语言扩展方法。 */
 class RemoteAstPsiFile(@NotNull viewProvider: FileViewProvider) :
     com.intellij.extapi.psi.PsiFileBase(viewProvider, RemoteLang.INSTANCE) {
-    override fun getFileType() = RemoteFileType.INSTANCE
+    /**
+     * 委托 provider 的 FileType，让 [dev.remotepsi.psi.GxFileType(.gx)] 与
+     * [dev.remotepsi.psi.RemoteFileType(.rpsi)] 按真实 VirtualFile 各自报告正确类型。
+     * 语言仍是同一个 RemotePSI 单例——FileType 更具体、Language 保持一致。
+     * provider 的 FileType 由平台按 VirtualFile 扩展名/显式 fileType 派生，
+     * 单测里 LightVirtualFile 显式传入的类型同样经此透出。
+     */
+    override fun getFileType() = viewProvider.fileType
 }
 
 /** 建树结果（普通 val 生成 Java getXxx()，便于 Java 测试/调用方消费）。 */

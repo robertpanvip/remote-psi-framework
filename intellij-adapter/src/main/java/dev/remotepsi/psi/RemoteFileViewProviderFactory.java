@@ -38,7 +38,8 @@ import java.util.regex.Pattern;
  */
 public final class RemoteFileViewProviderFactory implements FileViewProviderFactory {
 
-    private static final Pattern DOC_NAME = Pattern.compile("^doc-(\\d+)\\.rpsi$");
+    /** 快照代理文件命名约定：doc-&lt;id&gt;.rpsi 或 doc-&lt;id&gt;.gx（GX 文件类型，阶段 4 收尾）。 */
+    private static final Pattern DOC_NAME = Pattern.compile("^doc-(\\d+)\\.(rpsi|gx)$");
     /** 快照根目录：系统属性 rpsi.snapshot.dir 可覆盖，默认 /dev/shm/remotepsi。 */
     private static final String SNAPSHOT_DIR_PROP = "rpsi.snapshot.dir";
     private static final String DEFAULT_SNAPSHOT_DIR = "/dev/shm/remotepsi";
