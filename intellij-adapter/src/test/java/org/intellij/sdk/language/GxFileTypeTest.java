@@ -10,6 +10,7 @@ package org.intellij.sdk.language;
 
 import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
@@ -68,8 +69,27 @@ public class GxFileTypeTest extends BasePlatformTestCase {
         ck(gxLft.getLanguage() == rpsiLft.getLanguage(),
                 "GX and RPSI must share the SAME language singleton");
         ck("gx".equals(gx.getDefaultExtension()), "GX default extension is gx");
+        // 回归（IDEA 2026.2 实测 bug）：FileTypeManager.checkUnique 按 getDisplayName() 去重，
+        // LanguageFileType 默认返回 language.displayName，同语言两 FileType 撞名 → .gx 拒注册。
+        ck(gx.getDisplayName() != null && !gx.getDisplayName().equals(rpsi.getDisplayName()),
+                "GX and RPSI FileType displayName must be unique (FileTypeManager.checkUnique), got both " +
+                        gx.getDisplayName());
         System.out.println("[GxFileTypeTest] factory consumed gx=" + gx.getName() +
-                " lang=" + gxLft.getLanguage().getID());
+                " lang=" + gxLft.getLanguage().getID() + " displayName=" + gx.getDisplayName());
+    }
+
+    /** 回归（IDEA 2026.2 实测 bug）：非 doc-&lt;id&gt; 命名的 .gx（如 main.gx）未绑定快照时，
+     *  Factory 必须返回默认 FileViewProvider 而非 null。返回 null 会让 FileManagerImpl.installContext
+     *  抛 NPE，导致 PsiDirectory.processChildren 中断、.gx 从项目树消失。 */
+    public void testUnboundGxFileGetsDefaultProvider() {
+        LightVirtualFile vf = new LightVirtualFile("main.gx", GxFileType.INSTANCE, "package main\n");
+        FileViewProvider provider = new RemoteFileViewProviderFactory().createFileViewProvider(
+                vf, RemoteLanguage.getInstance("RemotePSI", "remote-engine"),
+                PsiManager.getInstance(getProject()), false);
+        ck(provider != null, "unbound .gx must get a non-null default provider (IDEA 2026.2 @NotNull)");
+        ck(provider instanceof com.intellij.psi.SingleRootFileViewProvider,
+                "declined .gx must fall back to SingleRootFileViewProvider, got " +
+                        (provider == null ? "null" : provider.getClass().getName()));
     }
 
     /** 2. .gx 快照 → Factory → 原生 PSI 树，报告 GX fileType，languageId=6。 */

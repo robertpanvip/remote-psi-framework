@@ -7,6 +7,7 @@ import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.FileViewProviderFactory;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.PsiManager;
+import com.intellij.psi.SingleRootFileViewProvider;
 import dev.remotepsi.nativeast.NativeAstBuilder;
 import dev.remotepsi.nativeast.NativeBuildResult;
 import dev.remotepsi.reader.SnapshotReader;
@@ -53,15 +54,18 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
                                                    @NotNull Language language,
                                                    @NotNull PsiManager manager,
                                                    boolean eventSystemEnabled) {
-        // 内部建树重入：返回 null 走平台默认建树路径，避免无限递归。
-        if (NativeAstBuilder.isBuilding()) return null;
+        // 内部建树重入：降级到平台默认 Provider 断递归，避免无限递归。
+        // 注意：createFileViewProvider 返回 @NotNull，绝不能返回 null——
+        // IDEA 2026.2 的 FileManagerImpl.installContext 会对 null provider 抛 NPE，
+        // 进而让整个目录的 PSI 遍历失败（.gx 文件从项目树消失）。必须显式构造默认实现。
+        if (NativeAstBuilder.isBuilding()) return decline(manager, file, eventSystemEnabled);
 
         Project project = manager.getProject();
         RemotePsiBridge.Binding binding = RemotePsiBridge.get(project).binding(file);
         if (binding == null) {
             // 生产 lazy 入口：按文件名约定自动绑定；失败则不接管。
             binding = autoBind(project, file);
-            if (binding == null) return null;
+            if (binding == null) return decline(manager, file, eventSystemEnabled);
         }
 
         SnapshotReader reader = binding.reader();
@@ -177,5 +181,18 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
         int dot = rel.lastIndexOf('.');
         if (dot > 0) rel = rel.substring(0, dot);
         return rel;
+    }
+
+    /**
+     * 不接管时返回平台默认的 lexer-only Provider。
+     *
+     * <p>{@code createFileViewProvider} 返回标注 {@code @NotNull}——IDEA 2026.2 的
+     * {@code FileManagerImpl.installContext} 对 null provider 抛 {@code IllegalArgumentException}，
+     * 导致 {@code PsiDirectoryImpl.processChildren} 中断，整个目录只显示部分文件（.gx 消失）。
+     * 平台只在「没有注册 factory」时才自建默认 Provider；既然本扩展点已注册，就必须显式
+     * 构造默认实现作降级。与 idea-plugin 的 GxFileViewProviderFactory.decline() 同款。
+     */
+    private static FileViewProvider decline(PsiManager manager, VirtualFile file, boolean eventSystemEnabled) {
+        return new SingleRootFileViewProvider(manager, file, eventSystemEnabled);
     }
 }

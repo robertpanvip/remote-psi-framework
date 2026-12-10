@@ -29,6 +29,9 @@ class GxFileType private constructor() : LanguageFileType(
     }
 
     @NotNull override fun getName(): String = "GX"
+    // 与 RemoteFileType 共享 RemotePSI 语言，但 displayName 必须唯一，
+    // 否则 FileTypeManager.checkUnique 拒绝注册 .gx（IDEA 2026.2 实测）。
+    @NotNull override fun getDisplayName(): String = "GX source"
     @NotNull override fun getDescription(): String = "GX source (gox-core unified semantics)"
     @NotNull override fun getDefaultExtension(): String = "gx"
     @Nullable override fun getIcon(): Icon? = AllIcons.FileTypes.Text
