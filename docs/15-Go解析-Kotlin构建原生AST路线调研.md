@@ -265,3 +265,67 @@ TOML 是 bundled 插件，`IElementType` 通过反射从 `org.toml.lang.psi.Toml
 - 沙箱缺少 `TeamCityReporter` / `TestClassCodeOwnerResolverImpl` 等测试框架 jar，
   JUnit teardown 会报一次 `NoClassDefFoundError`；这是环境噪音，**PoC 无真实断言失败**
   （脚本输出 `real assertion failures = 0`）。核心数据从测试方法的 `System.out` 提取，真实可靠。
+
+## 8. 阶段 3：真实增量编辑换代（2026-12-10）
+
+评审四阶段的阶段 3。核心缺口：**版本一致性状态机原先只在影子 PSI 路径存在**
+（`RemotePsiSession → RemotePsiFactory`），原生 AST 路径（Go 解析 → PsiBuilder →
+原生 PsiFile → ByidTreeService）在文件打开后就"定格"，编辑无法驱动
+「新 Snapshot → 新原生 AST → 原子换代」。本阶段补齐这条链路。
+
+### 8.1 实现：NativePsiSession（原生换代会话）
+
+`intellij-adapter/src/main/kotlin/dev/remotepsi/psi/NativePsiSession.kt`，与影子
+`RemotePsiSession` 同语义，但产出原生 PsiFile。严格保持评审锁定的身份模型：
+
+| 身份 | 归属 | 换代行为 |
+|---|---|---|
+| Snapshot NodeID / Reader | Go | 每次编辑发布新 Snapshot，稳定 nodeId 由结构路径复用 |
+| PsiFile / ASTNode 对象 | JVM | 换代建新树；旧 PsiFile 继续绑定旧 Snapshot 至生命周期结束 |
+
+状态机：`CURRENT ─edit(dv++)→ PARSING ─onSnapshotReady(dv)→ SWITCHING(psiGeneration++)→ CURRENT`。
+- **版本闸门**：只接受 `resultDv == 当前 dv` 的在途结果；乱序/迟到结果一律丢弃，
+  且在 rebind 之前二次校验（杜绝把 byId 入口绑到过期树）。
+- **不可变绑定**：每代 `(PsiFile, Reader, snapshotId)` 三元组保活；`NativeTreeIndexer`
+  按 `(documentId, snapshotId)` 隔离，旧代查询只解析旧代元素，不串代。
+- **原子换代**：`buildFromSnapshot` 在 EDT 写锁内建新树并由 `ByidTreeService.bind`
+  替换当前入口；旧树不被重指向、不混用。
+- **只读模式**：无 executor 时编辑进 DIRTY，不发跨进程请求。
+
+### 8.2 异步桥与装配
+
+- `NativeRuntimeParseBridge`：`RemoteRuntime.requestSnapshot` 后台执行，结果 marshal
+  回 EDT 写锁内调用 `onSnapshotReady`（PsiBuilder 建树必须在 EDT）；失败计数 +
+  errorSink，会话保持 DIRTY 重试。
+- `NativePsiSessions`：documentId → 会话注册表；`configureRuntime` 注入后端（Go→Rust
+  换 binary 零改动）；Factory 打开原生树时 `register + adoptInitial + installEditHook`，
+  避免二次建树。未装配后端时只读。
+- `RemoteFileViewProviderFactory`：建树后登记换代会话（幂等，重复打开不换代）。
+
+### 8.3 实测（IDEA 2026.2，`run_stage3_verify.sh`，10/10 通过）
+
+| 评审项 | 实测结果 |
+|---|---|
+| 初始绑定 | 当前代 = v1，dv=1，byId 指向新树 ✅ |
+| 编辑换代 | dv 单调递增，旧 PSI 读旧 Snapshot 不污染 ✅ |
+| 快速连续编辑 | dv=4，三次解析请求携带 dv=2/3/4 ✅ |
+| 乱序结果 | v3 先到接受、v2 迟到丢弃且不覆盖 ✅ |
+| 撤销/重做 | dv 单调递增不回退，文本回退触发新一轮换代 ✅ |
+| 格式化 | 仅空白变化，Go 增量 nodeId 全部复用（实测 8/8 节点 id 相同）✅ |
+| 异步桥端到端 | MockRuntime 后台结果经 EDT 换代，dv 一致 ✅ |
+| 语义版本校验 | GenerationListener 换代回调 + isSemanticStale ✅ |
+
+### 8.4 诚实边界
+
+- Go 侧仍是**全量重解析 + 稳定 nodeId 复用**（`documentserver` 的 CHANGE_DOCUMENT），
+  非语法感知的局部 AST diff；IntelliJ 原树复用（PsiBuilder diff / light tree）是后续优化，
+  本阶段不为增量复用破坏两边身份模型。
+- `NativeTreeIndexer.attach` / `RealPsiByIdExecutor` 仍要求 Snapshot/PSI 节点数严格相等，
+  不符显式失败（ABI 契约不可静默降级）。
+- EDT 写锁内建树：大文件换代仍在 EDT 完成（IntelliJ PSI 线程契约所限），增量建树耗时
+  优化属于性能阶段，本阶段聚焦正确性与版本一致。
+- `NativePsiSessions.unregister` / `ByidTreeService.unbind` 已备好文档关闭清理钩子，
+  但生产文档关闭事件的接线不在本阶段范围。
+
+回归：`run_bugfix_verify.sh` 18/18、`run_stage3_verify.sh` 10/10、
+`run_compact_bench.sh` 阶段 1 基准零回归、Go document/tree/snapshot/gx 全绿。

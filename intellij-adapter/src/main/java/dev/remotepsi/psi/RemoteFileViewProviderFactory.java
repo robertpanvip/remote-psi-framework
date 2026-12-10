@@ -74,6 +74,12 @@ public final class RemoteFileViewProviderFactory implements FileViewProviderFact
         RemotePsiContext.attach(nativeFile, new RemotePsiContext(reader, binding.rpc(), documentId));
         dev.remotepsi.nativeast.NativeTreeIndexer.attach(nativeFile, reader);
 
+        // 阶段 3：登记换代会话并采纳已建好的原生树（避免打开时二次建树）。
+        // 会话接管文档编辑 → 异步重解析 → 新 Snapshot → 原生 AST 换代；
+        // 后端 Runtime 未装配时为只读模式（编辑进 DIRTY，不发跨进程请求）。
+        NativePsiSessions.getInstance().register(documentId, project, file, nativeFile, reader,
+                binding.rpc(), ByidTreeService.getInstance());
+
         FileViewProvider provider = built.getProvider();
         if (provider == null) {
             // 生产路径必带 provider（buildAndBindInProvider 构造）；缺失说明契约被破坏，
