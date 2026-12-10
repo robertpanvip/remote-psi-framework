@@ -17,6 +17,7 @@ import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiFile
 import com.intellij.psi.SingleRootFileViewProvider
 import dev.remotepsi.nativeast.BuildContext
+import dev.remotepsi.nativeast.BuildContextHolder
 import dev.remotepsi.nativeast.NativeAstBuilder
 import dev.remotepsi.nativeast.RemoteLang
 import dev.remotepsi.reader.SnapshotReader
@@ -53,6 +54,19 @@ class NativeFileViewProvider @JvmOverloads constructor(
     override fun getModificationStamp(): Long = snapshot.documentVersion
     override fun supportsIncrementalReparse(@NotNull lang: Language): Boolean = false
     override fun rootChanged(@NotNull psiFile: PsiFile) { /* 原生树换代走 Snapshot 切换，非增量 */ }
+
+    /**
+     * 只读建树入口：走 protected [getPsiInner]（内部 createFile + assertReadAccess），
+     * 而非 public getPsi()——后者内部调用 FileManager.setViewProvider（写操作）。
+     *
+     * BUG-3：FileViewProviderFactory 在后台线程的 ReadAction（PsiDirectory.processChildren）
+     * 里被触发，public getPsi() 会申请写锁 → "Write access is allowed inside write-action
+     * only" 或反向的 "WriteAction can not be called from ReadAction"，中断目录遍历。
+     * getPsiInner 只需读锁，在 ReadAction 内安全；且 PsiFile 仍由本 provider 经
+     * ParserDefinition.createFile(this) 建出，双向链接（评审 P0）依旧成立。
+     * 调用方需在 ReadAction 内（ThreadLocal ctx 有效期内）。
+     */
+    fun getBuildPsi(): PsiFile? = getPsiInner(lang)
 
     /**
      * 平台 clone() 会造新 LightVirtualFile 再调 createCopy——在新 vf 上用同一 ctx 重建原生树，

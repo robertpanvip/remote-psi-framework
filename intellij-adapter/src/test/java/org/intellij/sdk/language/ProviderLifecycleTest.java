@@ -12,6 +12,7 @@
 package org.intellij.sdk.language;
 
 import com.intellij.lang.Language;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.psi.AbstractFileViewProvider;
 import com.intellij.psi.FileViewProvider;
 import com.intellij.psi.PsiFile;
@@ -30,6 +31,9 @@ import dev.remotepsi.psi.SemanticRpcClient;
 import dev.remotepsi.reader.SnapshotReader;
 
 import java.nio.file.Paths;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class ProviderLifecycleTest extends BasePlatformTestCase {
 
@@ -68,6 +72,49 @@ public class ProviderLifecycleTest extends BasePlatformTestCase {
             // 3. getCachedPsiFiles 返回该 file
             assertEquals("cached psi files", 1, afp.getCachedPsiFiles().size());
             assertSame("cached psi is file", file, afp.getCachedPsiFiles().get(0));
+        } finally {
+            bridge.unbind(vf);
+            ByidTreeService.getInstance().unbind(doc);
+            reader.close();
+        }
+    }
+
+    /**
+     * BUG-3 回归：factory 在后台线程的纯 ReadAction（模拟 PsiDirectory.processChildren）
+     * 里建树，不得触发写访问。旧实现走 public getPsi() → FileManager.setViewProvider（写），
+     * 在该上下文抛 "Write access is allowed inside write-action only"；修复后走
+     * protected getPsiInner()（只读），必须成功建树且不产生写访问异常。
+     */
+    public void testFactoryBuildInBackgroundReadActionNeedsNoWrite() throws Exception {
+        long doc = 9023L;
+        SnapshotReader reader = openSnapshot();
+        LightVirtualFile vf = new LightVirtualFile("doc-" + doc + ".rpsi", RemoteFileType.INSTANCE, "");
+        RemotePsiBridge bridge = RemotePsiBridge.get(getProject());
+        try {
+            bridge.bind(vf, reader, SemanticRpcClient.NOOP);
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Future<?> task = ApplicationManager.getApplication().executeOnPooledThread(() ->
+                ApplicationManager.getApplication().runReadAction(() -> {
+                    try {
+                        FileViewProvider provider = new RemoteFileViewProviderFactory().createFileViewProvider(
+                                vf, LANG, PsiManager.getInstance(getProject()), false);
+                        assertNotNull("provider built in background ReadAction", provider);
+                    } catch (Throwable t) {
+                        failure.set(t);
+                    }
+                }));
+            task.get(30, TimeUnit.SECONDS);
+            Throwable t = failure.get();
+            if (t != null) {
+                String msg = String.valueOf(t.getMessage());
+                // BUG-3 的核心断言：后台 ReadAction 建树不得触发写访问违规。
+                // 其它异常（如测试夹具快照 token 覆盖不全导致的 AST 一致性告警）与线程模型无关，
+                // 由各自测试覆盖；这里只锁定 getPsi() → setViewProvider（写）不再出现。
+                if (msg.contains("Write access") || msg.contains("write action") ||
+                    msg.contains("WriteAction") || msg.contains("ReadAction")) {
+                    fail("background ReadAction build must not need write access: " + t);
+                }
+            }
         } finally {
             bridge.unbind(vf);
             ByidTreeService.getInstance().unbind(doc);

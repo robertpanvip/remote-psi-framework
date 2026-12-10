@@ -162,7 +162,11 @@ class NativeAstBuilder {
             BuildContextHolder.BUILDING.set(true)
             try {
                 BuildContextHolder.CURRENT.set(ctx)
-                val file = provider.getPsi(RemoteLang.INSTANCE) ?: return
+                // BUG-3：走 protected getPsiInner（只读建树），不用 public getPsi()——
+                // 后者内部调用 FileManager.setViewProvider（写操作），factory 在后台线程
+                // ReadAction（PsiDirectory.processChildren）里触发时会抛
+                // "Write access is allowed inside write-action only"，中断目录遍历。
+                val file = provider.getBuildPsi() ?: return
                 // PsiFile 的树是 lazy 解析的：getNode() 只拿到 LazyParseableElement 根，
                 // 真正的 parse 在首次访问子节点时触发（ParserDefinition.createLexer/createParser
                 // 依赖 ThreadLocal ctx）。必须在 ctx 有效期内强制遍历整棵树，否则后续
@@ -291,7 +295,8 @@ class NativeAstBuilder {
         ensureRegistered()
         val provider = NativeFileViewProvider(PsiManager.getInstance(project), vf, false, RemoteLang.INSTANCE, reader, rpc)
         buildFileIn(provider, ctx)
-        val psiFile = provider.getPsi(RemoteLang.INSTANCE)
+        // 同 BUG-3：只读取回已建好的 PsiFile，避免 public getPsi() 的 setViewProvider 写。
+        val psiFile = provider.getBuildPsi()
             ?: throw IllegalStateException("NativeAstBuilder: provider produced no PsiFile for $fileName")
         val nodeCount = countNodes(psiFile)
         val rootId = treeService.bind(documentId, psiFile, reader)
