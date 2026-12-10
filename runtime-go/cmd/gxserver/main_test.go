@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -173,6 +174,37 @@ func TestFlexUint64String(t *testing.T) {
 	}
 	if v.u64() != ^uint64(0) {
 		t.Fatalf("v = %d", v.u64())
+	}
+}
+
+// TestStdHoverWire 固化跨包 std 符号 hover 的线协议：IDE 发 HOVER(offsetUtf16)，
+// 响应 hover.contents 必须带 go/types 真实签名（fmt.Sprintf）。这是 GUI 里
+// "提示是否正确" 的数据源契约，缺字段会让 Kotlin 缓存落空、提示为空。
+func TestStdHoverWire(t *testing.T) {
+	if runtime.GOROOT() == "" {
+		t.Skip("无 GOROOT")
+	}
+	stdSrc := "package main\n\nimport \"fmt\"\n\npub func Greet(n string) string { return fmt.Sprintf(\"Hi %s\", n) }\n"
+	s := &server{svc: gx.NewService(t.TempDir()), docURI: map[uint64]string{}}
+	uri := "file:///gx/stdhover.gx"
+	r := s.dispatch(&command{Op: "OPEN_DOCUMENT", URI: uri, Text: stdSrc,
+		Version: 1, SnapshotID: 9101, DocumentID: 8101})
+	if !r.OK {
+		t.Fatalf("OPEN_DOCUMENT: %s", r.Error)
+	}
+	line := 4
+	col := strings.Index(stdSrc, "Sprintf") - strings.LastIndex(stdSrc[:strings.Index(stdSrc, "Sprintf")], "\n") + 3
+	off := utf16OffsetOf(stdSrc, line, col)
+	h := s.dispatch(&command{Op: "HOVER", URI: uri, OffsetUtf16: off})
+	if !h.OK || h.Hover == nil {
+		t.Fatalf("HOVER = %+v", h)
+	}
+	if !strings.Contains(h.Hover.Contents, "func(format string, a ...any) string") {
+		t.Fatalf("hover.contents 应含 fmt.Sprintf 真实签名，得到 %q", h.Hover.Contents)
+	}
+	b, _ := json.Marshal(h)
+	if !strings.Contains(string(b), `"contents"`) {
+		t.Fatalf("HOVER 响应缺 contents: %s", b)
 	}
 }
 
