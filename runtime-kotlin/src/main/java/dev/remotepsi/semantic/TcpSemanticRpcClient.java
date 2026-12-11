@@ -53,6 +53,10 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
     // hover quickInfo 缓存：uri -> offsetUtf16 -> (snapshotId, version, hover)，换代整体作废。
     private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, HoverCacheEntry>> hoverCache =
             new ConcurrentHashMap<>();
+    // 跨文件定义缓存：uri -> offsetUtf16 -> (snapshotId, version, definition)，换代整体作废。
+    // 供 GotoDeclarationHandler 只读查询 std/GOROOT 外部符号跳转目标（零 RPC、零 EDT 阻塞）。
+    private final ConcurrentHashMap<String, ConcurrentHashMap<Integer, DefinitionCacheEntry>> definitionCache =
+            new ConcurrentHashMap<>();
     // Phase 7 同步 rename/findUsages 的预取缓存：异步结果落到本地，同步接口只读缓存（零 RPC、零阻塞）。
     private volatile RenameEdits cachedRenameEdits = null;
     private volatile long[] cachedUsages = new long[0];
@@ -87,6 +91,15 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         }
     }
 
+    private static final class DefinitionCacheEntry {
+        final long snapshotId;
+        final long version;
+        final SemanticRpcClient.FileDefinition definition;
+        DefinitionCacheEntry(long s, long v, SemanticRpcClient.FileDefinition d) {
+            this.snapshotId = s; this.version = v; this.definition = d;
+        }
+    }
+
     public TcpSemanticRpcClient(TcpRpcChannel channel, long documentId) {
         this.channel = channel;
         this.documentId = documentId;
@@ -111,6 +124,7 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         completionCache.clear();
         semanticTokensCache.clear();
         hoverCache.clear();
+        definitionCache.clear();
         cachedRenameEdits = null;
         cachedUsages = new long[0];
     }
@@ -582,10 +596,91 @@ public final class TcpSemanticRpcClient implements SemanticRpcClient, AutoClosea
         if (snapshotId != this.snapshotId || version != this.version) return null;
         String cacheKey = uri == null ? "doc:" + documentId : uri;
         ConcurrentHashMap<Integer, HoverCacheEntry> byOffset = hoverCache.get(cacheKey);
-        if (byOffset == null) return null;
-        HoverCacheEntry e = byOffset.get(offsetUtf16);
-        if (e == null || e.snapshotId != snapshotId || e.version != version) return null;
+        HoverCacheEntry e = byOffset == null ? null : byOffset.get(offsetUtf16);
+        // URI 兜底：编辑器单文件/VFS 未就绪时 element.virtualFile.url 可能为 null，
+        // 查询落到 "doc:<id>"，而预取用的是完整 file:// uri → key 不匹配。
+        // 本 client 只服务一个 documentId，按 offset 跨 key 找同版本结果即可。
+        if (e == null || e.snapshotId != snapshotId || e.version != version) {
+            for (ConcurrentHashMap<Integer, HoverCacheEntry> m : hoverCache.values()) {
+                HoverCacheEntry alt = m.get(offsetUtf16);
+                if (alt != null && alt.snapshotId == snapshotId && alt.version == version) {
+                    return alt.hover;
+                }
+            }
+            return null;
+        }
         return e.hover;
+    }
+
+    // ------- 跨文件定义：后台预取 + 按 offset 缓存 + 版本丢弃 -------
+
+    @Override
+    public CompletableFuture<Void> prefetchDefinition(String uri, int offsetUtf16) {
+        final long expectedSnap = this.snapshotId;
+        final long expectedVer = this.version;
+        final String cacheKey = uri == null ? "doc:" + documentId : uri;
+        final String targetUri = uri != null ? uri : this.uri;
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                // 与 HOVER 对称：发 offsetUtf16，gxserver 内部转字节坐标。
+                String req = Json.cmd("DEFINITION_XFILE",
+                        "uri", targetUri,
+                        "offsetUtf16", offsetUtf16,
+                        "expectedVersion", java.lang.Long.toUnsignedString(expectedVer));
+                Map<String, Object> r = channel.call(req);
+                if (staleRejected(r)) { staleDiscarded.incrementAndGet(); return null; }
+                if (!Json.asBool(r.get("ok"))) {
+                    // DEFINITION_XFILE 落空（非符号位置）不视为错误，仅跳过缓存。
+                    return null;
+                }
+                if (Json.asLong(r.get("snapshotId")) != expectedSnap
+                        || Json.asLong(r.get("version")) != expectedVer) {
+                    staleDiscarded.incrementAndGet();
+                    return null;
+                }
+                Object fdv = r.get("fileDefinition");
+                if (fdv != null) {
+                    Map<String, Object> m = Json.asObject(fdv);
+                    String defUri = m.get("uri") == null ? "" : String.valueOf(m.get("uri"));
+                    int line = asIntOrZero(m.get("line"));
+                    int col = asIntOrZero(m.get("col"));
+                    int start = asIntOrZero(m.get("startUtf16"));
+                    int end = asIntOrZero(m.get("endUtf16"));
+                    String name = m.get("name") == null ? "" : String.valueOf(m.get("name"));
+                    if (!defUri.isEmpty()) {
+                        definitionCache.computeIfAbsent(cacheKey, k -> new ConcurrentHashMap<>())
+                                .put(offsetUtf16, new DefinitionCacheEntry(expectedSnap, expectedVer,
+                                        new SemanticRpcClient.FileDefinition(defUri, line, col, start, end, name)));
+                    }
+                }
+                return null;
+            } catch (IOException e) { throw new RuntimeException(e); }
+        }, pool);
+    }
+
+    @Override
+    public SemanticRpcClient.FileDefinition definition(long snapshotId, long version, int offsetUtf16, String uri) {
+        if (snapshotId != this.snapshotId || version != this.version) return null;
+        String cacheKey = uri == null ? "doc:" + documentId : uri;
+        ConcurrentHashMap<Integer, DefinitionCacheEntry> byOffset = definitionCache.get(cacheKey);
+        DefinitionCacheEntry e = byOffset == null ? null : byOffset.get(offsetUtf16);
+        // 与 hover 同款 URI 兜底：查询 key 与预取 key 不一致时按 offset 跨 key 找同版本结果。
+        if (e == null || e.snapshotId != snapshotId || e.version != version) {
+            for (ConcurrentHashMap<Integer, DefinitionCacheEntry> m : definitionCache.values()) {
+                DefinitionCacheEntry alt = m.get(offsetUtf16);
+                if (alt != null && alt.snapshotId == snapshotId && alt.version == version) {
+                    return alt.definition;
+                }
+            }
+            return null;
+        }
+        return e.definition;
+    }
+
+    private static int asIntOrZero(Object v) {
+        if (v == null) return 0;
+        if (v instanceof Number) return ((Number) v).intValue();
+        try { return (int) Json.asLong(v); } catch (RuntimeException e) { return 0; }
     }
 
     // ------- 同步契约方法：只读预取缓存，零 RPC、零阻塞 -------

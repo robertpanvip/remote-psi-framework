@@ -293,7 +293,13 @@ func (s *server) dispatch(c *command) response {
 		return withMeta(response{OK: true, References: refs, ElapsedMs: elapsed(start)}, metaOf(s.svc.Meta(c.URI)))
 
 	case "DEFINITION_XFILE": // 扩展：跨文件定义（同包别的文件也能跳转）
-		def, err := s.svc.DefinitionCrossFile(c.URI, c.Line, c.ByteCol)
+		// 客户端两种坐标：offsetUtf16（IDE 语义预取，与 HOVER 对称）或 line/byteCol（位置兜底）。
+		// IDE 侧拿到的光标是 UTF-16 偏移，转成字节坐标再交给 gxcore.Query，避免 IDE 侧算字节列出错。
+		line, col := c.Line, c.ByteCol
+		if c.OffsetUtf16 > 0 {
+			line, col = utf16ToLineCol(sourceOf(s.svc, c.URI), c.OffsetUtf16)
+		}
+		def, err := s.svc.DefinitionCrossFile(c.URI, line, col)
 		if err != nil {
 			return response{OK: false, Error: err.Error(), ElapsedMs: elapsed(start)}
 		}

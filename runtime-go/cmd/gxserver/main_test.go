@@ -208,6 +208,41 @@ func TestStdHoverWire(t *testing.T) {
 	}
 }
 
+// TestStdDefinitionXFileWire 固化 std 符号跨文件跳转的线协议：IDE 发
+// DEFINITION_XFILE(offsetUtf16)，响应 fileDefinition 必须带 GOROOT 真实声明的
+// file:// URI 与 0 基行列。这是 Ctrl+Click 跳到 fmt/print.go 的数据源契约。
+func TestStdDefinitionXFileWire(t *testing.T) {
+	if runtime.GOROOT() == "" {
+		t.Skip("无 GOROOT")
+	}
+	stdSrc := "package main\n\nimport \"fmt\"\n\npub func Greet(n string) string { return fmt.Sprintf(\"Hi %s\", n) }\n"
+	s := &server{svc: gx.NewService(t.TempDir()), docURI: map[uint64]string{}}
+	uri := "file:///gx/stddef.gx"
+	r := s.dispatch(&command{Op: "OPEN_DOCUMENT", URI: uri, Text: stdSrc,
+		Version: 1, SnapshotID: 9201, DocumentID: 8201})
+	if !r.OK {
+		t.Fatalf("OPEN_DOCUMENT: %s", r.Error)
+	}
+	line := 4
+	col := strings.Index(stdSrc, "Sprintf") - strings.LastIndex(stdSrc[:strings.Index(stdSrc, "Sprintf")], "\n") + 3
+	off := utf16OffsetOf(stdSrc, line, col)
+	d := s.dispatch(&command{Op: "DEFINITION_XFILE", URI: uri, OffsetUtf16: off})
+	if !d.OK || d.FileDefinition == nil {
+		t.Fatalf("DEFINITION_XFILE = %+v", d)
+	}
+	fd := d.FileDefinition
+	if !strings.HasPrefix(fd.URI, "file://") || !strings.Contains(fd.URI, "fmt/print.go") {
+		t.Fatalf("应返回 GOROOT fmt/print.go 的 file:// URI，得到 %q", fd.URI)
+	}
+	if fd.Line < 0 || fd.Col < 0 {
+		t.Fatalf("外部定义行列应 0 基非负，得到 line=%d col=%d", fd.Line, fd.Col)
+	}
+	b, _ := json.Marshal(d)
+	if !strings.Contains(string(b), `"uri"`) || !strings.Contains(string(b), `"line"`) {
+		t.Fatalf("DEFINITION_XFILE 响应缺 uri/line: %s", b)
+	}
+}
+
 // utf16OffsetOf 把 (line,byteCol) 转成 UTF-16 offset（本样本全 ASCII，等价字节偏移）。
 func utf16OffsetOf(src string, line, col int) int {
 	off := 0

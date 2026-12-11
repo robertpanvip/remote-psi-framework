@@ -80,6 +80,9 @@ class GxSemanticService {
                 c.semanticTokens(snapshotId, version, uri)
                     .map { it.startUtf16 }.distinct().forEach { off ->
                         c.prefetchHover(uri, off).get()
+                        // 同时预取跨文件定义：std/GOROOT 符号（如 fmt.Sprintf）的跳转目标。
+                        // 与 hover 同一批 offset，落空（非符号位置/gxserver 未启用）时静默跳过。
+                        c.prefetchDefinition(uri, off).get()
                     }
             } catch (t: Throwable) {
                 // 后台失败不污染 IDE：缓存为空时扩展点自动降级到静态壳。

@@ -74,6 +74,19 @@ public interface SemanticRpcClient {
     }
 
     /**
+     * 跨文件定义预取：后台查询某 UTF-16 偏移处符号的声明位置（含 std/GOROOT 外部符号）。
+     * 与 hover 同款——预取在后台线程，EDT 只读缓存。默认实现立即完成（NOOP 零阻塞）。
+     */
+    default java.util.concurrent.CompletableFuture<Void> prefetchDefinition(String uri, int offsetUtf16) {
+        return java.util.concurrent.CompletableFuture.completedFuture(null);
+    }
+
+    /** 只读跨文件定义缓存，零 RPC、零阻塞；无缓存/版本不符返回 null。 */
+    default FileDefinition definition(long snapshotId, long version, int offsetUtf16, String uri) {
+        return null;
+    }
+
+    /**
      * Phase 11：本地跨文档投影索引（零 RPC）。默认空，真实实现由
      * TcpSemanticRpcClient 后台预取后覆盖。消费方（引用解析/符号搜索）只读此表。
      */
@@ -141,6 +154,33 @@ public interface SemanticRpcClient {
             this.contents = contents;
             this.startUtf16 = startUtf16;
             this.endUtf16 = endUtf16;
+        }
+    }
+
+    /**
+     * 跨文件定义 DTO。uri 为目标声明文件的 file:// URI；line/col 为目标文件内 0 基行列
+     * （外部文件如 GOROOT std 跳转用）；startUtf16/endUtf16 为同文档目标区间（当前文档内跳转用）。
+     */
+    final class FileDefinition {
+        public final String uri;
+        public final int line;
+        public final int col;
+        public final int startUtf16;
+        public final int endUtf16;
+        public final String name;
+
+        public FileDefinition(String uri, int line, int col, int startUtf16, int endUtf16, String name) {
+            this.uri = uri;
+            this.line = line;
+            this.col = col;
+            this.startUtf16 = startUtf16;
+            this.endUtf16 = endUtf16;
+            this.name = name;
+        }
+
+        /** 是否为当前文档之外的声明（std/GOROOT 等）——需打开文件并定位行列。 */
+        public boolean isExternal() {
+            return uri != null && (line > 0 || col > 0);
         }
     }
 
